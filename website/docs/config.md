@@ -197,7 +197,8 @@ This field only affects the `release-plz update` and `release-plz release-pr` co
 #### The `changelog_config` field
 
 Path to the [git-cliff] configuration file.
-If unspecified, release-plz uses the [keep a changelog](https://keepachangelog.com/en/1.1.0/) format.
+If unspecified, release-plz uses the `cliff.toml` file in the root of the repository, if there is one.
+Otherwise, it uses the [keep a changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 :::warning
 This field is deprecated.
