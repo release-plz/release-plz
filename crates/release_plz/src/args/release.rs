@@ -9,7 +9,7 @@ use crate::config::Config;
 use super::{
     OutputType,
     config_path::ConfigPath,
-    git_forge::{GitForgeKind, GitTokenTypeArg, git_forge},
+    git_forge::{GitCredentials, GitForgeKind, GitTokenTypeArg, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -87,15 +87,14 @@ impl Release {
     ) -> anyhow::Result<ReleaseRequest> {
         config.check_publish_fields(&metadata)?;
 
-        let repo_url = self.get_repo_url(config)?;
-        let git_release = git_forge(
-            repo_url,
-            self.git_token.clone(),
-            self.git_token_type,
-            self.forge,
-            "create release",
-        )?
-        .map(|forge| release_plz_core::GitRelease { forge });
+        let git_release =
+            GitCredentials::from_args(self.git_token.clone(), self.git_token_type, self.forge)?
+                .map(|credentials| {
+                    let repo_url = self.get_repo_url(config)?;
+                    let forge = git_forge(repo_url, credentials, self.forge, "create release")?;
+                    anyhow::Ok(release_plz_core::GitRelease { forge })
+                })
+                .transpose()?;
         let mut req = ReleaseRequest::new(metadata).with_dry_run(self.dry_run);
 
         if let Some(registry) = self.registry {

@@ -39,43 +39,75 @@ impl From<GitTokenTypeArg> for GitLabTokenType {
     }
 }
 
-// Reading `CI_JOB_TOKEN` only when `GITLAB_CI=true` matches the `glab` CLI's CI auto-login behavior.
-pub(super) fn resolve_gitlab_token(
-    git_token: Option<String>,
-    token_type: Option<GitLabTokenType>,
-    env: impl Fn(&str) -> Option<String>,
-) -> anyhow::Result<Option<(SecretString, GitLabTokenType)>> {
-    let (token, only_ci_job_token) = match git_token {
-        Some(token) => (token, false),
-        None if env("GITLAB_CI").as_deref() == Some("true") => match env("CI_JOB_TOKEN") {
-            Some(token) => (token, true),
-            None => return Ok(None),
-        },
-        None => return Ok(None),
-    };
+pub(super) struct GitCredentials {
+    token: SecretString,
+    gitlab_token_type: Option<GitLabTokenType>,
+}
 
-    let token_type = match token_type {
-        Some(token_type) if only_ci_job_token && token_type != GitLabTokenType::Job => {
-            anyhow::bail!(
-                "`--git-token-type` is not `job`, but no git token is set and only `CI_JOB_TOKEN` is available. \
-                 Set `--git-token`, or use `--git-token-type job` to authenticate with the CI job token."
-            );
-        }
-        Some(token_type) => token_type,
-        None if only_ci_job_token => GitLabTokenType::Job,
-        None => GitLabTokenType::PersonalAccess,
-    };
+impl GitCredentials {
+    pub(super) fn from_args(
+        git_token: Option<String>,
+        token_type: Option<GitTokenTypeArg>,
+        forge: Option<GitForgeKind>,
+    ) -> anyhow::Result<Option<Self>> {
+        Self::resolve(
+            git_token.map(SecretString::from),
+            token_type.map(Into::into),
+            forge,
+            |name| std::env::var(name).ok().filter(|value| !value.is_empty()),
+        )
+    }
 
-    Ok(Some((SecretString::from(token), token_type)))
+    // Reading `CI_JOB_TOKEN` only when `GITLAB_CI=true` matches the `glab` CLI's CI auto-login behavior.
+    fn resolve(
+        git_token: Option<SecretString>,
+        token_type: Option<GitLabTokenType>,
+        forge: Option<GitForgeKind>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Option<Self>> {
+        let in_gitlab_ci =
+            forge == Some(GitForgeKind::Gitlab) && env("GITLAB_CI").as_deref() == Some("true");
+        let (token, only_ci_job_token) = match git_token {
+            Some(token) => (token, false),
+            None => match env("CI_JOB_TOKEN").filter(|_| in_gitlab_ci) {
+                Some(token) => (SecretString::from(token), true),
+                None => return Ok(None),
+            },
+        };
+
+        let gitlab_token_type = match token_type {
+            Some(token_type) if only_ci_job_token && token_type != GitLabTokenType::Job => {
+                anyhow::bail!(
+                    "`--git-token-type` is not `job`, but no git token is set and only `CI_JOB_TOKEN` is available. \
+                     Set `--git-token`, or use `--git-token-type job` to authenticate with the CI job token."
+                );
+            }
+            Some(token_type) => Some(token_type),
+            None if only_ci_job_token => Some(GitLabTokenType::Job),
+            None => None,
+        };
+
+        Ok(Some(Self {
+            token,
+            gitlab_token_type,
+        }))
+    }
+}
+
+fn reject_gitlab_token_type(token_type: Option<GitLabTokenType>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        token_type.is_none(),
+        "`--git-token-type` is only supported for GitLab"
+    );
+    Ok(())
 }
 
 pub(super) fn git_forge(
     repo: RepoUrl,
-    git_token: Option<String>,
-    token_type: Option<GitTokenTypeArg>,
+    credentials: GitCredentials,
     forge: Option<GitForgeKind>,
     operation: &str,
-) -> anyhow::Result<Option<GitForge>> {
+) -> anyhow::Result<GitForge> {
     let forge = match forge {
         Some(forge) => forge,
         None if repo.is_on_github_dot_com() => GitForgeKind::Github,
@@ -84,42 +116,43 @@ pub(super) fn git_forge(
         ),
     };
 
-    if forge == GitForgeKind::Gitlab {
-        let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let Some((token, token_type)) =
-            resolve_gitlab_token(git_token, token_type.map(Into::into), env)?
-        else {
-            return Ok(None);
-        };
-        let gitlab = GitLab::new(repo, token)?.with_token_type(token_type);
-        return Ok(Some(GitForge::Gitlab(gitlab)));
-    }
-
-    anyhow::ensure!(
-        token_type.is_none(),
-        "`--git-token-type` is only supported for GitLab"
-    );
-    let Some(token) = git_token else {
-        return Ok(None);
-    };
-    let token = SecretString::from(token);
-    Ok(Some(match forge {
-        GitForgeKind::Github => GitForge::Github(GitHub::from_repo_url(repo, token)?),
-        GitForgeKind::Gitea => GitForge::Gitea(Gitea::new(repo, token)?),
-        GitForgeKind::Gitlab => unreachable!("handled above"),
-    }))
+    let GitCredentials {
+        token,
+        gitlab_token_type,
+    } = credentials;
+    Ok(match forge {
+        GitForgeKind::Github => {
+            reject_gitlab_token_type(gitlab_token_type)?;
+            GitForge::Github(GitHub::from_repo_url(repo, token)?)
+        }
+        GitForgeKind::Gitea => {
+            reject_gitlab_token_type(gitlab_token_type)?;
+            GitForge::Gitea(Gitea::new(repo, token)?)
+        }
+        GitForgeKind::Gitlab => GitForge::Gitlab(
+            GitLab::new(repo, token)?.with_token_type(gitlab_token_type.unwrap_or_default()),
+        ),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use secrecy::ExposeSecret as _;
+
     use super::*;
+
+    fn credentials(token: &str) -> GitCredentials {
+        GitCredentials {
+            token: SecretString::from(token),
+            gitlab_token_type: None,
+        }
+    }
 
     #[test]
     fn implicit_github_forge_rejects_unknown_host() {
         let repo = RepoUrl::new("https://git.company.example/owner/repo").unwrap();
 
-        let error =
-            git_forge(repo, Some("token".to_string()), None, None, "create PR").unwrap_err();
+        let error = git_forge(repo, credentials("token"), None, "create PR").unwrap_err();
 
         assert!(error.to_string().contains("Can't create PR"));
         assert!(error.to_string().contains("--forge github"));
@@ -132,17 +165,35 @@ mod tests {
         assert!(matches!(
             git_forge(
                 repo,
-                Some("token".to_string()),
-                None,
+                credentials("token"),
                 Some(GitForgeKind::Github),
                 "create release"
             )
             .unwrap(),
-            Some(GitForge::Github(_))
+            GitForge::Github(_)
         ));
     }
 
-    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    #[test]
+    fn git_token_type_is_rejected_for_non_gitlab_forges() {
+        let repo = RepoUrl::new("https://git.company.example/owner/repo").unwrap();
+        let credentials = GitCredentials {
+            token: SecretString::from("token"),
+            gitlab_token_type: Some(GitLabTokenType::Job),
+        };
+
+        let error = git_forge(
+            repo,
+            credentials,
+            Some(GitForgeKind::Github),
+            "create release",
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("only supported for GitLab"));
+    }
+
+    fn mock_env_with<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {
             vars.iter()
                 .find(|(key, _)| *key == name)
@@ -153,59 +204,82 @@ mod tests {
     fn resolved(
         git_token: Option<&str>,
         token_type: Option<GitLabTokenType>,
+        forge: Option<GitForgeKind>,
         vars: &[(&str, &str)],
-    ) -> anyhow::Result<Option<(String, GitLabTokenType)>> {
-        use secrecy::ExposeSecret as _;
-
-        Ok(
-            resolve_gitlab_token(git_token.map(str::to_string), token_type, env(vars))?
-                .map(|(token, kind)| (token.expose_secret().to_string(), kind)),
-        )
+    ) -> anyhow::Result<Option<(String, Option<GitLabTokenType>)>> {
+        Ok(GitCredentials::resolve(
+            git_token.map(SecretString::from),
+            token_type,
+            forge,
+            mock_env_with(vars),
+        )?
+        .map(|credentials| {
+            (
+                credentials.token.expose_secret().to_string(),
+                credentials.gitlab_token_type,
+            )
+        }))
     }
 
+    const GITLAB: Option<GitForgeKind> = Some(GitForgeKind::Gitlab);
     const IN_CI: [(&str, &str); 2] = [("GITLAB_CI", "true"), ("CI_JOB_TOKEN", "job")];
 
     #[test]
-    fn explicit_git_token_defaults_to_personal_access() {
-        let actual = resolved(Some("pat"), None, &IN_CI).unwrap();
-        assert_eq!(
-            actual,
-            Some(("pat".to_string(), GitLabTokenType::PersonalAccess))
-        );
+    fn explicit_git_token_has_no_default_gitlab_token_type() {
+        let actual = resolved(Some("pat"), None, GITLAB, &IN_CI).unwrap();
+        assert_eq!(actual, Some(("pat".to_string(), None)));
     }
 
     #[test]
     fn ci_job_token_is_used_as_job_token_when_nothing_else_is_set() {
-        let actual = resolved(None, None, &IN_CI).unwrap();
-        assert_eq!(actual, Some(("job".to_string(), GitLabTokenType::Job)));
+        let actual = resolved(None, None, GITLAB, &IN_CI).unwrap();
+        assert_eq!(
+            actual,
+            Some(("job".to_string(), Some(GitLabTokenType::Job)))
+        );
     }
 
     #[test]
     fn ci_job_token_is_ignored_outside_gitlab_ci() {
-        let actual = resolved(None, None, &[("CI_JOB_TOKEN", "job")]).unwrap();
+        let actual = resolved(None, None, GITLAB, &[("CI_JOB_TOKEN", "job")]).unwrap();
         assert_eq!(actual, None);
     }
 
     #[test]
+    fn ci_job_token_is_ignored_for_other_forges() {
+        assert_eq!(resolved(None, None, None, &IN_CI).unwrap(), None);
+        assert_eq!(
+            resolved(None, None, Some(GitForgeKind::Github), &IN_CI).unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn explicit_job_type_uses_ci_job_token_when_no_git_token_is_set() {
-        let actual = resolved(None, Some(GitLabTokenType::Job), &IN_CI).unwrap();
-        assert_eq!(actual, Some(("job".to_string(), GitLabTokenType::Job)));
+        let actual = resolved(None, Some(GitLabTokenType::Job), GITLAB, &IN_CI).unwrap();
+        assert_eq!(
+            actual,
+            Some(("job".to_string(), Some(GitLabTokenType::Job)))
+        );
     }
 
     #[test]
     fn explicit_job_type_keeps_explicit_git_token() {
-        let actual = resolved(Some("tok"), Some(GitLabTokenType::Job), &IN_CI).unwrap();
-        assert_eq!(actual, Some(("tok".to_string(), GitLabTokenType::Job)));
+        let actual = resolved(Some("tok"), Some(GitLabTokenType::Job), GITLAB, &IN_CI).unwrap();
+        assert_eq!(
+            actual,
+            Some(("tok".to_string(), Some(GitLabTokenType::Job)))
+        );
     }
 
     #[test]
     fn explicit_personal_access_type_without_git_token_ignores_ci_job_token_and_errors() {
-        let result = resolved(None, Some(GitLabTokenType::PersonalAccess), &IN_CI);
+        let result = resolved(None, Some(GitLabTokenType::PersonalAccess), GITLAB, &IN_CI);
         assert!(result.is_err());
     }
 
     #[test]
     fn no_tokens_resolves_to_none() {
-        assert_eq!(resolved(None, None, &[]).unwrap(), None);
+        assert_eq!(resolved(None, None, GITLAB, &[]).unwrap(), None);
     }
 }

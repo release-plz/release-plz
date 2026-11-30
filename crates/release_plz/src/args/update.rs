@@ -13,7 +13,7 @@ use crate::{changelog_config, config::Config};
 
 use super::{
     config_path::ConfigPath,
-    git_forge::{GitForgeKind, GitTokenTypeArg, git_forge},
+    git_forge::{GitCredentials, GitForgeKind, GitTokenTypeArg, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -227,14 +227,10 @@ impl Update {
             update = update.with_release_commits(release_commits)?;
         }
         if let Some(repo) = update.repo_url()
-            && let Some(git_client) = git_forge(
-                repo.clone(),
-                self.git_token.clone(),
-                self.git_token_type,
-                self.forge,
-                "create PR",
-            )?
+            && let Some(credentials) =
+                GitCredentials::from_args(self.git_token.clone(), self.git_token_type, self.forge)?
         {
+            let git_client = git_forge(repo.clone(), credentials, self.forge, "create PR")?;
             update = update.with_git_client(git_client);
         }
 

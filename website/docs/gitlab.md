@@ -50,7 +50,6 @@ With a job token:
 - Git pushes (of tags and release branches) require
   "Allow Git push requests to the repository" to be enabled in
   Settings -> CI/CD -> Job token permissions.
-  Protected branch and tag rules must also allow the push.
 - `release-plz release-pr` and `release-plz update` can't open or update a release MR,
   because job tokens can't create or edit merge requests through the API.
 - GitLab doesn't accept job tokens for GraphQL requests,
