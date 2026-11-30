@@ -56,7 +56,7 @@ pub struct GitClient {
     pub forge: ForgeType,
     pub remote: Remote,
     pub client: reqwest_middleware::ClientWithMiddleware,
-    gitlab_graphql_enabled: bool,
+    uses_gitlab_job_token: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -304,12 +304,12 @@ impl GitClient {
                 .build()
         };
 
-        let mut gitlab_graphql_enabled = true;
+        let mut uses_gitlab_job_token = false;
         let (forge, remote) = match forge {
             GitForge::Github(g) => (ForgeType::Github, g.remote),
             GitForge::Gitea(g) => (ForgeType::Gitea, g.remote),
             GitForge::Gitlab(g) => {
-                gitlab_graphql_enabled = g.token_type != GitLabTokenType::Job;
+                uses_gitlab_job_token = g.token_type == GitLabTokenType::Job;
                 (ForgeType::Gitlab, g.remote)
             }
         };
@@ -317,8 +317,13 @@ impl GitClient {
             forge,
             remote,
             client,
-            gitlab_graphql_enabled,
+            uses_gitlab_job_token,
         })
+    }
+
+    #[must_use]
+    pub fn can_create_tags_with_api(&self) -> bool {
+        !self.uses_gitlab_job_token
     }
 
     #[must_use]
@@ -876,7 +881,7 @@ impl GitClient {
         let api_path = match self.forge {
             ForgeType::Github => format!("{}/commits/{commit}", self.repo_url()),
             ForgeType::Gitea => format!("{}/git/commits/{commit}", self.repo_url()),
-            ForgeType::Gitlab if !self.gitlab_graphql_enabled => {
+            ForgeType::Gitlab if self.uses_gitlab_job_token => {
                 return Ok(RemoteCommit { username: None });
             }
             ForgeType::Gitlab => {
@@ -1345,5 +1350,23 @@ mod tests {
         ];
         let contributors = contributors_from_commits(&commits, ForgeType::Gitea);
         assert_eq!(contributors, vec!["marco"]);
+    }
+
+    fn gitlab_client(token_type: GitLabTokenType) -> GitClient {
+        let repo_url = crate::RepoUrl::new("https://gitlab.example.com/group/repo").unwrap();
+        let gitlab = GitLab::new(repo_url, SecretString::from("token"))
+            .unwrap()
+            .with_token_type(token_type);
+        GitClient::new(GitForge::Gitlab(gitlab)).unwrap()
+    }
+
+    #[test]
+    fn gitlab_job_token_cannot_create_tags_with_the_api() {
+        assert!(!gitlab_client(GitLabTokenType::Job).can_create_tags_with_api());
+    }
+
+    #[test]
+    fn gitlab_personal_access_token_can_create_tags_with_the_api() {
+        assert!(gitlab_client(GitLabTokenType::PersonalAccess).can_create_tags_with_api());
     }
 }
