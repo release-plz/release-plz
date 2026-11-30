@@ -322,6 +322,11 @@ impl GitClient {
     }
 
     #[must_use]
+    pub fn can_edit_prs_with_api(&self) -> bool {
+        !self.uses_gitlab_job_token
+    }
+
+    #[must_use]
     pub fn can_create_tags_with_api(&self) -> bool {
         !self.uses_gitlab_job_token
     }

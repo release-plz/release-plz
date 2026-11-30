@@ -50,8 +50,11 @@ With a job token:
 - Git pushes (of tags and release branches) require
   "Allow Git push requests to the repository" to be enabled in
   Settings -> CI/CD -> Job token permissions.
-- `release-plz release-pr` and `release-plz update` can't open or update a release MR,
+- `release-plz release-pr` opens and updates the release MR with
+  [git push options](https://docs.gitlab.com/topics/git/commit/#push-options-for-merge-requests),
   because job tokens can't create or edit merge requests through the API.
+  The MR title, description, draft state, target branch and labels are set when pushing.
+  Closing outdated release MRs still needs the API, so it fails with a job token.
 - GitLab doesn't accept job tokens for GraphQL requests,
   so `release-plz` doesn't look up the GitLab usernames of commit authors.
 
