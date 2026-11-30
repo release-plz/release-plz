@@ -9,7 +9,7 @@ use crate::config::Config;
 use super::{
     OutputType,
     config_path::ConfigPath,
-    git_forge::{GitForgeKind, git_forge},
+    git_forge::{GitForgeKind, GitTokenTypeArg, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -59,6 +59,12 @@ pub struct Release {
     #[arg(long, value_parser = NonEmptyStringValueParser::new(), env, hide_env_values=true)]
     pub git_token: Option<String>,
 
+    /// How `--git-token` authenticates with GitLab.
+    /// Defaults to `personal-access`.
+    /// If no git token is set and `GITLAB_CI=true`, `CI_JOB_TOKEN` is used with `job`.
+    #[arg(long, value_enum, env = "RELEASE_PLZ_GIT_TOKEN_TYPE")]
+    git_token_type: Option<GitTokenTypeArg>,
+
     /// Kind of git forge.
     #[arg(long, visible_alias = "backend", value_enum)]
     forge: Option<GitForgeKind>,
@@ -81,16 +87,15 @@ impl Release {
     ) -> anyhow::Result<ReleaseRequest> {
         config.check_publish_fields(&metadata)?;
 
-        let git_release = if let Some(git_token) = &self.git_token {
-            let git_token = SecretString::from(git_token.clone());
-            let repo_url = self.get_repo_url(config)?;
-            let release = release_plz_core::GitRelease {
-                forge: git_forge(repo_url, git_token, self.forge, "create release")?,
-            };
-            Some(release)
-        } else {
-            None
-        };
+        let repo_url = self.get_repo_url(config)?;
+        let git_release = git_forge(
+            repo_url,
+            self.git_token.clone(),
+            self.git_token_type,
+            self.forge,
+            "create release",
+        )?
+        .map(|forge| release_plz_core::GitRelease { forge });
         let mut req = ReleaseRequest::new(metadata).with_dry_run(self.dry_run);
 
         if let Some(registry) = self.registry {
@@ -192,6 +197,7 @@ mod tests {
             dry_run: false,
             repo_url: None,
             git_token: None,
+            git_token_type: None,
             forge: None,
             config: ConfigPath::default(),
             output: None,
@@ -209,5 +215,30 @@ mod tests {
         let expected = release_plz_core::ReleaseConfig::default();
         assert_eq!(pkg_config, expected);
         assert!(pkg_config.git_release().is_enabled());
+    }
+
+    #[test]
+    fn git_token_type_job_is_accepted_for_gitlab_release() {
+        use clap::Parser as _;
+
+        let release_args = Release::try_parse_from([
+            "release",
+            "--forge",
+            "gitlab",
+            "--repo-url",
+            "https://gitlab.example.com/group/repo",
+            "--git-token",
+            "secret",
+            "--git-token-type",
+            "job",
+        ])
+        .unwrap();
+        let config: Config = toml::from_str("").unwrap();
+
+        assert!(
+            release_args
+                .release_request(&config, fake_metadata())
+                .is_ok()
+        );
     }
 }

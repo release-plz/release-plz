@@ -1683,6 +1683,7 @@ mod tests {
             }),
             GitForge::Gitlab(GitLab {
                 remote: remote.clone(),
+                token_type: crate::git::gitlab_client::GitLabTokenType::default(),
             }),
         ] {
             for git_only in [false, true] {
@@ -1727,7 +1728,10 @@ mod tests {
             GitForge::Gitea(crate::git::gitea_client::Gitea {
                 remote: remote.clone(),
             }),
-            GitForge::Gitlab(crate::git::gitlab_client::GitLab { remote }),
+            GitForge::Gitlab(crate::git::gitlab_client::GitLab {
+                remote,
+                token_type: crate::git::gitlab_client::GitLabTokenType::default(),
+            }),
         ] {
             for config in [
                 ReleaseConfig::default(),

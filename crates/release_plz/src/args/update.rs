@@ -8,13 +8,12 @@ use git_cliff_core::config::Config as GitCliffConfig;
 use release_plz_core::{
     ChangelogRequest, ForgeType, RepoUrl, fs_utils::to_utf8_path, update_request::UpdateRequest,
 };
-use secrecy::SecretString;
 
 use crate::{changelog_config, config::Config};
 
 use super::{
     config_path::ConfigPath,
-    git_forge::{GitForgeKind, git_forge},
+    git_forge::{GitForgeKind, GitTokenTypeArg, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -105,6 +104,12 @@ pub struct Update {
     /// Git token used to create the pull request.
     #[arg(long, value_parser = NonEmptyStringValueParser::new(), visible_alias = "github-token", env, hide_env_values=true)]
     pub git_token: Option<String>,
+
+    /// How `--git-token` authenticates with GitLab.
+    /// Defaults to `personal-access`.
+    /// If no git token is set and `GITLAB_CI=true`, `CI_JOB_TOKEN` is used with `job`.
+    #[arg(long, value_enum, env = "RELEASE_PLZ_GIT_TOKEN_TYPE")]
+    git_token_type: Option<GitTokenTypeArg>,
 
     /// Kind of git host where your project is hosted.
     /// If not specified, release-plz infers it from the repository host. Specify it explicitly for
@@ -222,14 +227,14 @@ impl Update {
             update = update.with_release_commits(release_commits)?;
         }
         if let Some(repo) = update.repo_url()
-            && let Some(token) = self.git_token.clone()
-        {
-            let git_client = git_forge(
+            && let Some(git_client) = git_forge(
                 repo.clone(),
-                SecretString::from(token),
+                self.git_token.clone(),
+                self.git_token_type,
                 self.forge,
                 "create PR",
-            )?;
+            )?
+        {
             update = update.with_git_client(git_client);
         }
 
@@ -308,6 +313,7 @@ mod tests {
             config: ConfigPath::default(),
             forge: None,
             git_token: None,
+            git_token_type: None,
             max_analyze_commits: None,
         }
     }

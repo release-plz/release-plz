@@ -1,4 +1,8 @@
-use crate::git::{gitea_client::Gitea, gitlab_client::GitLab, gitlab_graphql};
+use crate::git::{
+    gitea_client::Gitea,
+    gitlab_client::{GitLab, GitLabTokenType},
+    gitlab_graphql,
+};
 use crate::{GitHub, GitReleaseInfo};
 use std::collections::{HashMap, HashSet};
 
@@ -52,6 +56,7 @@ pub struct GitClient {
     pub forge: ForgeType,
     pub remote: Remote,
     pub client: reqwest_middleware::ClientWithMiddleware,
+    gitlab_graphql_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -299,15 +304,20 @@ impl GitClient {
                 .build()
         };
 
+        let mut gitlab_graphql_enabled = true;
         let (forge, remote) = match forge {
             GitForge::Github(g) => (ForgeType::Github, g.remote),
             GitForge::Gitea(g) => (ForgeType::Gitea, g.remote),
-            GitForge::Gitlab(g) => (ForgeType::Gitlab, g.remote),
+            GitForge::Gitlab(g) => {
+                gitlab_graphql_enabled = g.token_type != GitLabTokenType::Job;
+                (ForgeType::Gitlab, g.remote)
+            }
         };
         Ok(Self {
             forge,
             remote,
             client,
+            gitlab_graphql_enabled,
         })
     }
 
@@ -866,6 +876,9 @@ impl GitClient {
         let api_path = match self.forge {
             ForgeType::Github => format!("{}/commits/{commit}", self.repo_url()),
             ForgeType::Gitea => format!("{}/git/commits/{commit}", self.repo_url()),
+            ForgeType::Gitlab if !self.gitlab_graphql_enabled => {
+                return Ok(RemoteCommit { username: None });
+            }
             ForgeType::Gitlab => {
                 // The GitLab REST API only exposes the git author name and email of a commit.
                 // The GraphQL API resolves the author to a GitLab user instead.
