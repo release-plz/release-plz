@@ -1,4 +1,4 @@
-use clap::ValueEnum;
+use clap::{ValueEnum, builder::NonEmptyStringValueParser};
 use release_plz_core::{ForgeType, GitForge, GitHub, GitLab, GitLabTokenType, Gitea, RepoUrl};
 use secrecy::SecretString;
 
@@ -39,43 +39,86 @@ impl From<GitTokenTypeArg> for GitLabTokenType {
     }
 }
 
+#[derive(clap::Args, Debug)]
+struct RawGitCredentials {
+    /// Git token used to create the pull request or release.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), visible_alias = "github-token", env, hide_env_values = true)]
+    git_token: Option<String>,
+
+    /// How `--git-token` authenticates with GitLab.
+    /// Defaults to `personal-access`.
+    /// If no git token is set and `GITLAB_CI=true`, `CI_JOB_TOKEN` is used with `job`.
+    #[arg(long, value_enum, env = "RELEASE_PLZ_GIT_TOKEN_TYPE")]
+    git_token_type: Option<GitTokenTypeArg>,
+}
+
+/// Git credentials as given by the CLI arguments and the environment.
+/// Call [`GitCredentials::resolve`] to select the credentials to use for a forge.
+#[derive(Clone, Debug, Default)]
 pub(super) struct GitCredentials {
+    git_token: Option<SecretString>,
+    token_type: Option<GitLabTokenType>,
+    gitlab_ci_job_token: Option<SecretString>,
+}
+
+pub(super) struct ResolvedGitCredentials {
     token: SecretString,
     gitlab_token_type: Option<GitLabTokenType>,
 }
 
-impl GitCredentials {
-    pub(super) fn from_args(
-        git_token: Option<String>,
-        token_type: Option<GitTokenTypeArg>,
-        forge: Option<GitForgeKind>,
-    ) -> anyhow::Result<Option<Self>> {
-        Self::resolve(
-            git_token.map(SecretString::from),
-            token_type.map(Into::into),
-            forge,
-            |name| std::env::var(name).ok().filter(|value| !value.is_empty()),
-        )
+impl clap::Args for GitCredentials {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        RawGitCredentials::augment_args(cmd)
     }
 
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        RawGitCredentials::augment_args_for_update(cmd)
+    }
+}
+
+impl clap::FromArgMatches for GitCredentials {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        let raw = RawGitCredentials::from_arg_matches(matches)?;
+        Ok(Self::from_raw(raw, process_env))
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+impl GitCredentials {
     // Reading `CI_JOB_TOKEN` only when `GITLAB_CI=true` matches the `glab` CLI's CI auto-login behavior.
-    fn resolve(
-        git_token: Option<SecretString>,
-        token_type: Option<GitLabTokenType>,
+    fn from_raw(raw: RawGitCredentials, env: impl Fn(&str) -> Option<String>) -> Self {
+        let in_gitlab_ci = env("GITLAB_CI").as_deref() == Some("true");
+        Self {
+            git_token: raw.git_token.map(SecretString::from),
+            token_type: raw.git_token_type.map(Into::into),
+            gitlab_ci_job_token: env("CI_JOB_TOKEN")
+                .filter(|_| in_gitlab_ci)
+                .map(SecretString::from),
+        }
+    }
+
+    pub(super) fn resolve(
+        self,
         forge: Option<GitForgeKind>,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> anyhow::Result<Option<Self>> {
-        let in_gitlab_ci =
-            forge == Some(GitForgeKind::Gitlab) && env("GITLAB_CI").as_deref() == Some("true");
-        let (token, only_ci_job_token) = match git_token {
-            Some(token) => (token, false),
-            None => match env("CI_JOB_TOKEN").filter(|_| in_gitlab_ci) {
-                Some(token) => (SecretString::from(token), true),
-                None => return Ok(None),
-            },
+    ) -> anyhow::Result<Option<ResolvedGitCredentials>> {
+        let ci_job_token = self
+            .gitlab_ci_job_token
+            .filter(|_| forge == Some(GitForgeKind::Gitlab));
+        let (token, only_ci_job_token) = match (self.git_token, ci_job_token) {
+            (Some(token), _) => (token, false),
+            (None, Some(token)) => (token, true),
+            (None, None) => return Ok(None),
         };
 
-        let gitlab_token_type = match token_type {
+        let gitlab_token_type = match self.token_type {
             Some(token_type) if only_ci_job_token && token_type != GitLabTokenType::Job => {
                 anyhow::bail!(
                     "`--git-token-type` is not `job`, but no git token is set and only `CI_JOB_TOKEN` is available. \
@@ -87,7 +130,7 @@ impl GitCredentials {
             None => None,
         };
 
-        Ok(Some(Self {
+        Ok(Some(ResolvedGitCredentials {
             token,
             gitlab_token_type,
         }))
@@ -104,7 +147,7 @@ fn reject_gitlab_token_type(token_type: Option<GitLabTokenType>) -> anyhow::Resu
 
 pub(super) fn git_forge(
     repo: RepoUrl,
-    credentials: GitCredentials,
+    credentials: ResolvedGitCredentials,
     forge: Option<GitForgeKind>,
     operation: &str,
 ) -> anyhow::Result<GitForge> {
@@ -116,7 +159,7 @@ pub(super) fn git_forge(
         ),
     };
 
-    let GitCredentials {
+    let ResolvedGitCredentials {
         token,
         gitlab_token_type,
     } = credentials;
@@ -141,8 +184,8 @@ mod tests {
 
     use super::*;
 
-    fn credentials(token: &str) -> GitCredentials {
-        GitCredentials {
+    fn credentials(token: &str) -> ResolvedGitCredentials {
+        ResolvedGitCredentials {
             token: SecretString::from(token),
             gitlab_token_type: None,
         }
@@ -177,7 +220,7 @@ mod tests {
     #[test]
     fn git_token_type_is_rejected_for_non_gitlab_forges() {
         let repo = RepoUrl::new("https://git.company.example/owner/repo").unwrap();
-        let credentials = GitCredentials {
+        let credentials = ResolvedGitCredentials {
             token: SecretString::from("token"),
             gitlab_token_type: Some(GitLabTokenType::Job),
         };
@@ -203,22 +246,22 @@ mod tests {
 
     fn resolved(
         git_token: Option<&str>,
-        token_type: Option<GitLabTokenType>,
+        token_type: Option<GitTokenTypeArg>,
         forge: Option<GitForgeKind>,
         vars: &[(&str, &str)],
     ) -> anyhow::Result<Option<(String, Option<GitLabTokenType>)>> {
-        Ok(GitCredentials::resolve(
-            git_token.map(SecretString::from),
-            token_type,
-            forge,
-            mock_env_with(vars),
-        )?
-        .map(|credentials| {
-            (
-                credentials.token.expose_secret().to_string(),
-                credentials.gitlab_token_type,
-            )
-        }))
+        let raw = RawGitCredentials {
+            git_token: git_token.map(String::from),
+            git_token_type: token_type,
+        };
+        Ok(GitCredentials::from_raw(raw, mock_env_with(vars))
+            .resolve(forge)?
+            .map(|credentials| {
+                (
+                    credentials.token.expose_secret().to_string(),
+                    credentials.gitlab_token_type,
+                )
+            }))
     }
 
     const GITLAB: Option<GitForgeKind> = Some(GitForgeKind::Gitlab);
@@ -256,7 +299,7 @@ mod tests {
 
     #[test]
     fn explicit_job_type_uses_ci_job_token_when_no_git_token_is_set() {
-        let actual = resolved(None, Some(GitLabTokenType::Job), GITLAB, &IN_CI).unwrap();
+        let actual = resolved(None, Some(GitTokenTypeArg::Job), GITLAB, &IN_CI).unwrap();
         assert_eq!(
             actual,
             Some(("job".to_string(), Some(GitLabTokenType::Job)))
@@ -265,7 +308,7 @@ mod tests {
 
     #[test]
     fn explicit_job_type_keeps_explicit_git_token() {
-        let actual = resolved(Some("tok"), Some(GitLabTokenType::Job), GITLAB, &IN_CI).unwrap();
+        let actual = resolved(Some("tok"), Some(GitTokenTypeArg::Job), GITLAB, &IN_CI).unwrap();
         assert_eq!(
             actual,
             Some(("tok".to_string(), Some(GitLabTokenType::Job)))
@@ -274,7 +317,7 @@ mod tests {
 
     #[test]
     fn explicit_personal_access_type_without_git_token_ignores_ci_job_token_and_errors() {
-        let result = resolved(None, Some(GitLabTokenType::PersonalAccess), GITLAB, &IN_CI);
+        let result = resolved(None, Some(GitTokenTypeArg::PersonalAccess), GITLAB, &IN_CI);
         assert!(result.is_err());
     }
 

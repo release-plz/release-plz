@@ -9,7 +9,7 @@ use crate::config::Config;
 use super::{
     OutputType,
     config_path::ConfigPath,
-    git_forge::{GitCredentials, GitForgeKind, GitTokenTypeArg, git_forge},
+    git_forge::{GitCredentials, GitForgeKind, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -55,15 +55,8 @@ pub struct Release {
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub repo_url: Option<String>,
 
-    /// Git token used to publish the GitHub/Gitea/GitLab release.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new(), env, hide_env_values=true)]
-    pub git_token: Option<String>,
-
-    /// How `--git-token` authenticates with GitLab.
-    /// Defaults to `personal-access`.
-    /// If no git token is set and `GITLAB_CI=true`, `CI_JOB_TOKEN` is used with `job`.
-    #[arg(long, value_enum, env = "RELEASE_PLZ_GIT_TOKEN_TYPE")]
-    git_token_type: Option<GitTokenTypeArg>,
+    #[command(flatten)]
+    git_credentials: GitCredentials,
 
     /// Kind of git forge.
     #[arg(long, visible_alias = "backend", value_enum)]
@@ -87,14 +80,16 @@ impl Release {
     ) -> anyhow::Result<ReleaseRequest> {
         config.check_publish_fields(&metadata)?;
 
-        let git_release =
-            GitCredentials::from_args(self.git_token.clone(), self.git_token_type, self.forge)?
-                .map(|credentials| {
-                    let repo_url = self.get_repo_url(config)?;
-                    let forge = git_forge(repo_url, credentials, self.forge, "create release")?;
-                    anyhow::Ok(release_plz_core::GitRelease { forge })
-                })
-                .transpose()?;
+        let git_release = self
+            .git_credentials
+            .clone()
+            .resolve(self.forge)?
+            .map(|credentials| {
+                let repo_url = self.get_repo_url(config)?;
+                let forge = git_forge(repo_url, credentials, self.forge, "create release")?;
+                anyhow::Ok(release_plz_core::GitRelease { forge })
+            })
+            .transpose()?;
         let mut req = ReleaseRequest::new(metadata).with_dry_run(self.dry_run);
 
         if let Some(registry) = self.registry {
@@ -195,8 +190,7 @@ mod tests {
             token: None,
             dry_run: false,
             repo_url: None,
-            git_token: None,
-            git_token_type: None,
+            git_credentials: GitCredentials::default(),
             forge: None,
             config: ConfigPath::default(),
             output: None,
