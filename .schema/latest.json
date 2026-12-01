@@ -467,6 +467,17 @@
             "null"
           ]
         },
+        "replacements": {
+          "title": "Replacements",
+          "description": "Search and replace in files when the version of the package changes.\nUse it to update the version in files that release-plz doesn't know,\nfor example `package.json`.\nReplacements are applied by `release-plz update` and `release-plz release-pr`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Replacement"
+          }
+        },
         "semver_check": {
           "title": "Semver Check",
           "description": "Controls when to run cargo-semver-checks.\nIf unspecified, run cargo-semver-checks if the package is a library.",
@@ -523,6 +534,63 @@
           "type": "string",
           "const": "auto"
         }
+      ]
+    },
+    "Replacement": {
+      "description": "Search and replace in a file when the version of the package changes.",
+      "type": "object",
+      "properties": {
+        "exactly": {
+          "title": "Exactly",
+          "description": "Exact number of matches of `search` in the file.\nIf the file has a different number of matches, release-plz fails.\nNot compatible with `min` and `max`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "file": {
+          "title": "File",
+          "description": "Path of the file to edit.\nIt is relative to the directory of the workspace `Cargo.toml`.\nUse `/` as separator. The path can contain `..`,\nbut the file must be inside the git repository.",
+          "type": "string"
+        },
+        "max": {
+          "title": "Max",
+          "description": "Maximum number of matches of `search` in the file. Default: no maximum.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "min": {
+          "title": "Min",
+          "description": "Minimum number of matches of `search` in the file. Default: `1`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "replace": {
+          "title": "Replace",
+          "description": "Tera template of the new text.\nThe variables are `package`, `version`, `previous_version` and `date`.\nCapture groups of `search` can be used with the `${1}` syntax.",
+          "type": "string"
+        },
+        "search": {
+          "title": "Search",
+          "description": "Regex that matches the text to replace.\n`^` and `$` match at the start and at the end of each line.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "search",
+        "replace"
       ]
     },
     "Sorting": {
