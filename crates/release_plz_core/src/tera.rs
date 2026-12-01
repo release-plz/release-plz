@@ -5,6 +5,8 @@ use crate::Remote;
 pub const BASE_BRANCH_VAR: &str = "base_branch";
 pub const PACKAGE_VAR: &str = "package";
 pub const VERSION_VAR: &str = "version";
+pub const PREVIOUS_VERSION_VAR: &str = "previous_version";
+pub const DATE_VAR: &str = "date";
 pub const CHANGELOG_VAR: &str = "changelog";
 pub const REMOTE_VAR: &str = "remote";
 pub const RELEASES_VAR: &str = "releases";
@@ -63,7 +65,7 @@ pub fn render_template(
     let mut tera = tera::Tera::default();
 
     tera.add_raw_template(template_name, template)
-        .context("failed to add release_body raw template")?;
+        .with_context(|| format!("failed to add {template_name} raw template"))?;
 
     tera.render(template_name, context)
         .with_context(|| format!("failed to render {template_name}"))
