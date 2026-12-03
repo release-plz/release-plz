@@ -162,6 +162,94 @@ fn semver_check_uses_publish_features() {
 }
 
 #[test]
+fn semver_check_checks_each_configured_feature_set() {
+    assert_cargo_semver_checks_is_installed();
+    let (temp_dir, repo) = released_workspace(
+        &[
+            (
+                "one",
+                "version = \"1.0.0\"\n\
+                 [features]\n\
+                 default = [\"std\"]\n\
+                 std = []\n\
+                 serde = []\n\
+                 extra = []\n",
+            ),
+            // Unlike `one`, `two` has no default features, and `extra` isn't in the
+            // workspace set. cargo-semver-checks' heuristic would enable it, though.
+            ("two", "version = \"1.0.0\"\n[features]\nextra = []\n"),
+        ],
+        "",
+        // `two` inherits the workspace set, while `one` overrides it with its own sets.
+        "[workspace]\n\
+         semver_check = true\n\
+         semver_check_features = [[\"default\"]]\n\
+         [[package]]\n\
+         name = \"one\"\n\
+         publish_features = [\"extra\"]\n\
+         semver_check_features = [[], [\"default\"], [\"std\", \"serde\"]]\n",
+    );
+    // The published version of `one` has a function behind each feature set, plus one
+    // behind the publish features, and the `fix` commit removes all of them.
+    fs_err::write(
+        temp_dir.path().join("registry/one/src/lib.rs"),
+        "#[cfg(not(feature = \"std\"))]\npub fn no_std_function() {}\n\
+         #[cfg(feature = \"default\")]\npub fn default_function() {}\n\
+         #[cfg(feature = \"serde\")]\npub fn serde_function() {}\n\
+         #[cfg(feature = \"extra\")]\npub fn extra_function() {}\n",
+    )
+    .unwrap();
+    // The published version of `two` has a function behind `extra`, and the `fix` commit
+    // removes it.
+    fs_err::write(
+        temp_dir.path().join("registry/two/src/lib.rs"),
+        "#[cfg(feature = \"extra\")]\npub fn extra_function() {}\n",
+    )
+    .unwrap();
+    change_package(&repo, "one", "fix: remove functions");
+    change_package(&repo, "two", "fix: remove function");
+
+    let output = run_workspace_update(&temp_dir, &repo, None);
+
+    // Each set of `one` reports the functions it enables, after a line with its features.
+    // Three labeled reports prove that `one` checks its own sets instead of the workspace one.
+    // No set enables `extra`: the sets replace the publish features.
+    let reports: Vec<(&str, Vec<&str>)> = output
+        .split("Features: ")
+        .skip(1)
+        .map(|report| {
+            let functions = [
+                "no_std_function",
+                "default_function",
+                "serde_function",
+                "extra_function",
+            ]
+            .into_iter()
+            .filter(|function| report.contains(&format!("function one::{function},")))
+            .collect();
+            (report.lines().next().unwrap(), functions)
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("(none)", vec!["no_std_function"]),
+            ("default", vec!["default_function"]),
+            ("std, serde", vec!["serde_function"]),
+        ],
+        "{output}"
+    );
+    // `two` checks the workspace set, as it lacks the features of `one`'s sets. The set doesn't
+    // enable `extra`, so removing `extra_function` is compatible. Without the workspace set,
+    // cargo-semver-checks' heuristic would enable `extra` and report the removal.
+    // Even without default features, `["default"]` is a valid set.
+    assert!(
+        output.contains("`two`: 1.0.0 -> 1.0.1 (✓ API compatible changes)"),
+        "{output}"
+    );
+}
+
+#[test]
 fn update_workspace_without_publishable_packages() {
     let (temp_dir, repo) = released_workspace(
         &[("one", "version = \"1.0.0\"\npublish = false\n")],

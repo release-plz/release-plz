@@ -364,15 +364,22 @@ impl Updater<'_> {
                     SEMVER_CHECK_LOG_ONCE.call_once(|| {
                         tracing::info!("Checking API compatibility with cargo-semver-checks...");
                     });
-                    let features = semver_check::Features::published(
-                        p,
-                        package_config.publish_features(),
-                        package_config.publish_all_features(),
-                    );
+                    let feature_sets = match package_config.semver_check_features() {
+                        Some(sets) => sets
+                            .iter()
+                            .cloned()
+                            .map(semver_check::Features::Only)
+                            .collect(),
+                        None => vec![semver_check::Features::published(
+                            p,
+                            package_config.publish_features(),
+                            package_config.publish_all_features(),
+                        )],
+                    };
                     let semver_check = semver_check::run_semver_check(
                         &package_path,
                         registry_package_path,
-                        &features,
+                        &feature_sets,
                         semver_check_target_dir,
                     )
                     .context("error while running cargo-semver-checks")?;
