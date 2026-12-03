@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.3...release-plz-v0.5.0) - 2026-12-03
+
+### Added
+
+- add `semver_check_features` config ([#3353](https://github.com/release-plz/release-plz/pull/3353))
+- [**breaking**] check publish features with cargo-semver-checks ([#3333](https://github.com/release-plz/release-plz/pull/3333))
+
+### Fixed
+
+- *(cargo_utils)* preserve pre-release tag in partial version requirements ([#3347](https://github.com/release-plz/release-plz/pull/3347))
+
+### Other
+
+- enable the workspace pedantic Clippy lint group ([#3334](https://github.com/release-plz/release-plz/pull/3334))
+- don't inherit cargo build.warnings in integration tests ([#3330](https://github.com/release-plz/release-plz/pull/3330))
+- *(deps)* update cargo to 0.101.0 ([#3332](https://github.com/release-plz/release-plz/pull/3332))
+
 ## [0.4.3](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.2...release-plz-v0.4.3) - 2026-11-02
 
 ### Other

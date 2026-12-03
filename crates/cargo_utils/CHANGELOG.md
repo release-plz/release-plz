@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/release-plz/release-plz/compare/cargo_utils-v0.4.0...cargo_utils-v0.4.1) - 2026-12-03
+
+### Fixed
+
+- *(cargo_utils)* preserve pre-release tag in partial version requirements ([#3347](https://github.com/release-plz/release-plz/pull/3347))
+
+### Other
+
+- enable the workspace pedantic Clippy lint group ([#3334](https://github.com/release-plz/release-plz/pull/3334))
+
 ## [0.4.0](https://github.com/release-plz/release-plz/compare/cargo_utils-v0.3.1...cargo_utils-v0.4.0) - 2026-10-26
 
 ### Other
