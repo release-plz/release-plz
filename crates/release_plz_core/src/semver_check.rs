@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    fmt,
     process::{Command, Output},
 };
 
@@ -81,8 +82,9 @@ pub enum Features {
     Heuristic,
     /// All features, like `cargo publish --all-features`.
     All,
-    /// The default features plus these ones.
-    DefaultAnd(Vec<String>),
+    /// Only these features, like `cargo check --no-default-features --features=...`.
+    /// `default` enables the default features, if any.
+    Only(Vec<String>),
 }
 
 impl Features {
@@ -100,7 +102,7 @@ impl Features {
         }
         // cargo-semver-checks enables the features in a dependency declaration, which
         // rejects `name/feature`, so pass the package features these values enable instead.
-        let package_features: BTreeSet<&str> = features
+        let mut package_features: BTreeSet<&str> = features
             .iter()
             // Like cargo, accept several features in a value.
             .flat_map(|value| value.split(|c: char| c == ',' || c.is_whitespace()))
@@ -121,20 +123,47 @@ impl Features {
                 Some(_) => None,
             })
             .collect();
-        Self::DefaultAnd(package_features.into_iter().map(String::from).collect())
+        // `cargo publish` enables the default features, too.
+        package_features.insert("default");
+        Self::Only(package_features.into_iter().map(String::from).collect())
     }
 
     fn args(&self) -> Vec<String> {
         match self {
             Self::Heuristic => vec![],
             Self::All => vec!["--all-features".to_string()],
-            Self::DefaultAnd(features) if features.is_empty() => {
-                vec!["--default-features".to_string()]
+            Self::Only(features) => {
+                // `--features=default` fails if the package has no default features,
+                // while `--default-features` doesn't.
+                let default = features.iter().any(|feature| feature == "default");
+                let features: Vec<&str> = features
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|feature| *feature != "default")
+                    .collect();
+                let flag = if default {
+                    "--default-features"
+                } else {
+                    "--only-explicit-features"
+                };
+                let mut args = vec![flag.to_string()];
+                if !features.is_empty() {
+                    args.push(format!("--features={}", features.join(",")));
+                }
+                args
             }
-            Self::DefaultAnd(features) => vec![
-                "--default-features".to_string(),
-                format!("--features={}", features.join(",")),
-            ],
+        }
+    }
+}
+
+impl fmt::Display for Features {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Heuristic => f.write_str("cargo-semver-checks heuristic"),
+            Self::All => f.write_str("all"),
+            // Feature names can't contain parentheses.
+            Self::Only(features) if features.is_empty() => f.write_str("(none)"),
+            Self::Only(features) => f.write_str(&features.join(", ")),
         }
     }
 }
@@ -148,12 +177,17 @@ fn enables_feature(package: &Package, dependency: &str) -> bool {
             .any(|dep| dep.optional && dep.rename.as_deref().unwrap_or(&dep.name) == dependency)
 }
 
+/// Checks the API of `local_package` against `registry_package` once per set of features.
+/// The result is incompatible if any set is. If more than one set is checked, each
+/// incompatibility report starts with its features.
 pub fn run_semver_check(
     local_package: &Utf8Path,
     registry_package: &Utf8Path,
-    features: &Features,
+    feature_sets: &[Features],
     target_dir: TargetDir,
 ) -> anyhow::Result<SemverCheck> {
+    // Checking no set would report the API as compatible without checking it.
+    anyhow::ensure!(!feature_sets.is_empty(), "no feature set to check");
     let local_manifest = local_package.join(CARGO_TOML);
     let manifest: cargo_utils::Manifest = fs_err::read_to_string(&local_manifest)?.parse()?;
     let package_name = manifest
@@ -168,34 +202,47 @@ pub fn run_semver_check(
     let local_package_contained_cargo_lock = local_cargo_lock.exists();
     let registry_package_contained_cargo_lock = registry_cargo_lock.exists();
 
-    let mut command = Command::new("cargo-semver-checks");
-    // Kept alive until the check is over: dropping it deletes the directory.
-    let _package_target_dir = match target_dir {
+    // Shared by the feature sets, which reuse the dependencies built by the previous ones.
+    // Kept alive until the checks are over: dropping it deletes the directory.
+    let package_target_dir = match target_dir {
         TargetDir::Configured => None,
-        TargetDir::PerPackage => {
-            let dir = Utf8TempDir::new()?;
-            command.env("CARGO_TARGET_DIR", dir.path());
-            Some(dir)
-        }
+        TargetDir::PerPackage => Some(Utf8TempDir::new()?),
     };
-    command
-        .args(["semver-checks", "check-release"])
-        .args(["--color", "never"])
-        // Only changes requiring a major bump are incompatible. Assume a minor
-        // release so lints requiring a minor bump (e.g. adding #[must_use]) don't
-        // also exit 100 and incorrectly trigger a breaking version bump.
-        .args(["--release-type", "minor"])
-        .arg("--manifest-path")
-        .arg(local_manifest)
-        // Explicitly select private workspace members, which cargo-semver-checks
-        // otherwise skips even when their manifest path is provided.
-        .args(["--package", package_name])
-        .arg("--baseline-root")
-        .arg(registry_package.join(CARGO_TOML))
-        .args(features.args());
-    let output = command
-        .output()
-        .with_context(|| format!("error while running cargo-semver-checks on {local_package:?}"))?;
+    let check = |features: &Features| -> anyhow::Result<SemverCheck> {
+        let mut command = Command::new("cargo-semver-checks");
+        if let Some(dir) = &package_target_dir {
+            command.env("CARGO_TARGET_DIR", dir.path());
+        }
+        command
+            .args(["semver-checks", "check-release"])
+            .args(["--color", "never"])
+            // Only changes requiring a major bump are incompatible. Assume a minor
+            // release so lints requiring a minor bump (e.g. adding #[must_use]) don't
+            // also exit 100 and incorrectly trigger a breaking version bump.
+            .args(["--release-type", "minor"])
+            .arg("--manifest-path")
+            .arg(&local_manifest)
+            // Explicitly select private workspace members, which cargo-semver-checks
+            // otherwise skips even when their manifest path is provided.
+            .args(["--package", package_name])
+            .arg("--baseline-root")
+            .arg(registry_package.join(CARGO_TOML))
+            .args(features.args());
+        parse_semver_check_output(&command.output()?)
+    };
+    // Check every set, even after an incompatible one, to report all of them.
+    // Stop at the first error, though, since it fails the whole check.
+    let reports: anyhow::Result<Vec<String>> = feature_sets
+        .iter()
+        .filter_map(|features| match check(features) {
+            Ok(SemverCheck::Incompatible(report)) if feature_sets.len() > 1 => {
+                Some(Ok(format!("Features: {features}\n{report}")))
+            }
+            Ok(SemverCheck::Incompatible(report)) => Some(Ok(report)),
+            Ok(SemverCheck::Compatible | SemverCheck::Skipped) => None,
+            Err(e) => Some(Err(e.context(format!("Features: {features}")))),
+        })
+        .collect();
 
     // Delete Cargo.lock file if cargo-semver-checks created it.
     if !local_package_contained_cargo_lock && local_cargo_lock.exists() {
@@ -205,8 +252,13 @@ pub fn run_semver_check(
         fs_err::remove_file(registry_cargo_lock)?;
     }
 
-    parse_semver_check_output(&output)
-        .with_context(|| format!("error while running cargo-semver-checks on {local_package:?}"))
+    let reports = reports
+        .with_context(|| format!("error while running cargo-semver-checks on {local_package:?}"))?;
+    Ok(if reports.is_empty() {
+        SemverCheck::Compatible
+    } else {
+        SemverCheck::Incompatible(reports.join("\n\n"))
+    })
 }
 
 fn parse_semver_check_output(output: &Output) -> anyhow::Result<SemverCheck> {
@@ -277,7 +329,7 @@ mod tests {
             run_semver_check(
                 &current,
                 &baseline,
-                &Features::Heuristic,
+                &[Features::Heuristic],
                 TargetDir::PerPackage
             )
             .unwrap(),
@@ -292,7 +344,7 @@ mod tests {
         let result = run_semver_check(
             &current,
             &baseline,
-            &Features::Heuristic,
+            &[Features::Heuristic],
             TargetDir::PerPackage,
         )
         .unwrap();
@@ -317,7 +369,7 @@ mod tests {
             let result = run_semver_check(
                 &current,
                 &baseline,
-                &Features::Heuristic,
+                &[Features::Heuristic],
                 TargetDir::PerPackage,
             )
             .unwrap();
