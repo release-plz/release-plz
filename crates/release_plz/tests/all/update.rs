@@ -162,6 +162,81 @@ fn semver_check_uses_publish_features() {
 }
 
 #[test]
+fn semver_check_uses_semver_check_features() {
+    assert_cargo_semver_checks_is_installed();
+    for (release_plz_toml, expected_reports) in [
+        // `publish_features` would enable the mutually exclusive `max_level_*` features
+        // together, but the sets override it, and each set is a separate check. The report
+        // labels the results of the sets that found removed functions. No set enables `cuda`.
+        // The last set finds no removed functions, but the others still require a major bump.
+        (
+            "publish_features = [\"max_level_off\", \"max_level_error\"]\n\
+             semver_check_features = [[\"kv\", \"max_level_error\"], [\"kv\", \"default\"], [\"max_level_off\"]]\n",
+            &[
+                "=== features [\"kv\", \"max_level_error\"] ===",
+                "function one::kv_feature",
+                "=== features [\"default\", \"kv\"] ===",
+                "function one::default_feature",
+                "function one::kv_feature",
+            ][..],
+        ),
+        // An empty package value overrides the workspace one, so cargo-semver-checks
+        // checks the features of `cargo publish` once, without labels.
+        (
+            "semver_check_features = [[\"max_level_off\", \"max_level_error\"]]\n\
+             [[package]]\nname = \"one\"\npublish_features = [\"kv\"]\nsemver_check_features = []\n",
+            &["function one::default_feature", "function one::kv_feature"],
+        ),
+    ] {
+        let (temp_dir, repo) = released_workspace(
+            &[(
+                "one",
+                "version = \"1.0.0\"\n\
+                 [features]\n\
+                 default = [\"std\"]\n\
+                 std = []\n\
+                 kv = []\n\
+                 cuda = []\n\
+                 max_level_off = []\n\
+                 max_level_error = []\n",
+            )],
+            "",
+            &format!("[workspace]\nsemver_check = true\n{release_plz_toml}"),
+        );
+        // Like in the `log` crate, the `max_level_*` features of the published version
+        // are mutually exclusive. The `fix` commit removes the functions behind features.
+        fs_err::write(
+            temp_dir.path().join("registry/one/src/lib.rs"),
+            "#[cfg(all(feature = \"max_level_off\", feature = \"max_level_error\"))]\n\
+             compile_error!(\"multiple max_level_* features set\");\n\
+             #[cfg(feature = \"std\")]\npub fn default_feature() {}\n\
+             #[cfg(feature = \"kv\")]\npub fn kv_feature() {}\n\
+             #[cfg(feature = \"cuda\")]\npub fn cuda_feature() {}\n",
+        )
+        .unwrap();
+        change_package(&repo, "one", "fix: remove functions");
+
+        let output = run_workspace_update(&temp_dir, &repo, None);
+
+        // The labels and the removed functions of the report, in order.
+        let reports: Vec<&str> = output
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("=== ") || line.starts_with("function one::"))
+            .map(|line| {
+                line.split_once(", previously in file")
+                    .map_or(line, |(item, _)| item)
+            })
+            .collect();
+        assert_eq!(
+            reports, expected_reports,
+            "config:\n{release_plz_toml}\noutput:\n{output}"
+        );
+        assert_locked_versions(repo.directory(), &[("one", "2.0.0")]);
+    }
+}
+
+#[test]
 fn update_workspace_without_publishable_packages() {
     let (temp_dir, repo) = released_workspace(
         &[("one", "version = \"1.0.0\"\npublish = false\n")],

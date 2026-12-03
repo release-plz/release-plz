@@ -68,7 +68,8 @@
         "release_always": null,
         "release_commits": null,
         "repo_url": null,
-        "semver_check": null
+        "semver_check": null,
+        "semver_check_features": null
       }
     }
   },
@@ -425,7 +426,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` isn't empty.",
           "type": [
             "boolean",
             "null"
@@ -441,7 +442,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true`.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` isn't empty.",
           "type": [
             "array",
             "null"
@@ -473,6 +474,20 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets to check with cargo-semver-checks, instead of the features of\n`publish_features` and `publish_all_features`.\nEach set is a separate check that enables only the features it lists, and `default`\nenables the default features. E.g. with `[[\"std\"], [\"default\", \"serde\"]]`,\ncargo-semver-checks checks the package with only the `std` feature, and then with the\ndefault features plus `serde`. The package has API breaking changes if any check\nfinds them.\nIf unspecified or empty, check the features chosen by `publish_features` and\n`publish_all_features`, or, if `publish_features` is empty and `publish_all_features`\nisn't `true`, all features except the ones that look unstable or internal.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
         "version_group": {
           "title": "Version group",
@@ -754,7 +769,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` isn't empty.",
           "type": [
             "boolean",
             "null"
@@ -770,7 +785,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true`.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` isn't empty.",
           "type": [
             "array",
             "null"
@@ -835,6 +850,20 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets to check with cargo-semver-checks, instead of the features of\n`publish_features` and `publish_all_features`.\nEach set is a separate check that enables only the features it lists, and `default`\nenables the default features. E.g. with `[[\"std\"], [\"default\", \"serde\"]]`,\ncargo-semver-checks checks the package with only the `std` feature, and then with the\ndefault features plus `serde`. The package has API breaking changes if any check\nfinds them.\nIf unspecified or empty, check the features chosen by `publish_features` and\n`publish_all_features`, or, if `publish_features` is empty and `publish_all_features`\nisn't `true`, all features except the ones that look unstable or internal.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "additionalProperties": false

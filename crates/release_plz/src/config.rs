@@ -472,16 +472,28 @@ pub struct PackageConfig {
     /// # Publish Features
     /// If `["a", "b", "c"]`, add the `--features=a,b,c` flag to the `cargo publish` command.
     /// cargo-semver-checks then checks the default features plus `a`, `b` and `c`,
-    /// unless `publish_all_features` is `true`.
+    /// unless `publish_all_features` is `true` or `semver_check_features` isn't empty.
     pub publish_features: Option<Vec<String>>,
     /// # Publish All Features
     /// If `true`, add the `--all-features` flag to the `cargo publish` command.
-    /// cargo-semver-checks then checks all features.
+    /// cargo-semver-checks then checks all features, unless `semver_check_features` isn't empty.
     pub publish_all_features: Option<bool>,
     /// # Semver Check
     /// Controls when to run cargo-semver-checks.
     /// If unspecified, run cargo-semver-checks if the package is a library.
     pub semver_check: Option<bool>,
+    /// # Semver Check Features
+    /// Feature sets to check with cargo-semver-checks, instead of the features of
+    /// `publish_features` and `publish_all_features`.
+    /// Each set is a separate check that enables only the features it lists, and `default`
+    /// enables the default features. E.g. with `[["std"], ["default", "serde"]]`,
+    /// cargo-semver-checks checks the package with only the `std` feature, and then with the
+    /// default features plus `serde`. The package has API breaking changes if any check
+    /// finds them.
+    /// If unspecified or empty, check the features chosen by `publish_features` and
+    /// `publish_all_features`, or, if `publish_features` is empty and `publish_all_features`
+    /// isn't `true`, all features except the ones that look unstable or internal.
+    pub semver_check_features: Option<Vec<Vec<String>>>,
     /// # Release
     /// Used to toggle off the update/release process for a workspace or package.
     pub release: Option<bool>,
@@ -510,6 +522,7 @@ impl From<PackageConfig> for release_plz_core::UpdateConfig {
             git_only: config.git_only,
             publish_features: config.publish_features.unwrap_or_default(),
             publish_all_features: config.publish_all_features == Some(true),
+            semver_check_features: config.semver_check_features.unwrap_or_default(),
         }
     }
 }
@@ -529,6 +542,7 @@ impl PackageConfig {
     pub fn merge(self, default: Self) -> Self {
         Self {
             semver_check: self.semver_check.or(default.semver_check),
+            semver_check_features: self.semver_check_features.or(default.semver_check_features),
             changelog_path: self.changelog_path.or(default.changelog_path),
             changelog_update: self.changelog_update.or(default.changelog_update),
             features_always_increment_minor: self

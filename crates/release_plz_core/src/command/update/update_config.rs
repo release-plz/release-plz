@@ -34,9 +34,17 @@ pub struct UpdateConfig {
     /// Features passed to `cargo publish`. Unless this is empty or `publish_all_features` is
     /// `true`, cargo-semver-checks enables the default features plus the features of the
     /// package (not of its dependencies) that these values enable.
+    /// Ignored by cargo-semver-checks if `semver_check_features` isn't empty.
     pub publish_features: Vec<String>,
-    /// If `true`, `cargo publish` and cargo-semver-checks enable all features.
+    /// If `true`, `cargo publish` enables all features, and so does cargo-semver-checks
+    /// unless `semver_check_features` isn't empty.
     pub publish_all_features: bool,
+    /// Feature sets to check separately with cargo-semver-checks, enabling only the
+    /// features of the set. `default` enables the default features.
+    /// If empty, cargo-semver-checks checks the features chosen by `publish_features` and
+    /// `publish_all_features`: if `publish_features` is empty and `publish_all_features` is
+    /// `false`, all features except the ones that look unstable or internal.
+    pub semver_check_features: Vec<Vec<String>>,
 }
 
 /// Package-specific config
@@ -90,6 +98,11 @@ impl PackageUpdateConfig {
     pub fn publish_all_features(&self) -> bool {
         self.generic.publish_all_features
     }
+
+    #[must_use]
+    pub fn semver_check_features(&self) -> &[Vec<String>] {
+        &self.generic.semver_check_features
+    }
 }
 
 impl Default for UpdateConfig {
@@ -107,6 +120,7 @@ impl Default for UpdateConfig {
             custom_major_increment_regex: None,
             publish_features: vec![],
             publish_all_features: false,
+            semver_check_features: vec![],
         }
     }
 }

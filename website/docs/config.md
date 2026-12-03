@@ -111,6 +111,8 @@ the following sections:
     packages.
   - [`repo_url`](#the-repo_url-field) — Repository URL.
   - [`semver_check`](#the-semver_check-field) — Run [cargo-semver-checks].
+  - [`semver_check_features`](#the-semver_check_features-field) — Feature sets to check with
+    [cargo-semver-checks].
 - [`[[package]]`](#the-package-section) — Package-specific configurations.
   - [`name`](#the-name-field) — Package name. *(Required)*.
   - [`changelog_include`](#the-changelog_include-field) — Include commits from other packages.
@@ -142,6 +144,8 @@ the following sections:
     — Pass `--all-features` to `cargo publish`.
   - [`release`](#the-release-field-package-section) - Enable the processing of this package.
   - [`semver_check`](#the-semver_check-field-package-section) — Run [cargo-semver-checks].
+  - [`semver_check_features`](#the-semver_check_features-field-package-section) — Feature sets
+    to check with [cargo-semver-checks].
   - [`version_group`](#the-version_group-field) — Group of packages with the same version.
 - [`[changelog]`](#the-changelog-section) — Changelog configuration.
   - [`header`](#the-header-field) — Changelog header.
@@ -655,6 +659,10 @@ If `publish_features` is not set or is empty and `publish_all_features` isn't `t
 [cargo-semver-checks] enables all features except the ones that look unstable or internal, such
 as `unstable`, `nightly` or features starting with `_`.
 
+To check other features with [cargo-semver-checks], use
+[`semver_check_features`](#the-semver_check_features-field), which overrides
+`publish_features` and `publish_all_features` for semver checks.
+
 #### The `publish_all_features` field
 
 Whether to pass the `--all-features` to `cargo publish` when verifying.
@@ -663,7 +671,8 @@ Whether to pass the `--all-features` to `cargo publish` when verifying.
 - If `false`, `release-plz` doesn't add the `--all-features` flag to `cargo publish`.
 
 If `true`, [cargo-semver-checks] checks the API with all features enabled,
-regardless of [`publish_features`](#the-publish_features-field).
+regardless of [`publish_features`](#the-publish_features-field), unless
+[`semver_check_features`](#the-semver_check_features-field) isn't empty.
 
 #### The `publish_timeout` field
 
@@ -814,7 +823,49 @@ API breaking changes of your package:
 [cargo-semver-checks] only works with packages containing a library.
 :::
 
-To choose the features to check, see [`publish_features`](#the-publish_features-field).
+By default, [cargo-semver-checks] checks the features described in the
+[`publish_features`](#the-publish_features-field) section.
+To check other features, use [`semver_check_features`](#the-semver_check_features-field).
+
+This field can be overridden in the [`[package]`](#the-package-section) section.
+
+#### The `semver_check_features` field
+
+Sets of features to check with [cargo-semver-checks], instead of the features of
+[`publish_features`](#the-publish_features-field) and
+[`publish_all_features`](#the-publish_all_features-field).
+Use it if some features are mutually exclusive, so that no single set of features covers your
+API, or if some features need a toolchain that your CI doesn't have.
+This field doesn't affect `cargo publish`.
+
+Each set is a separate check that enables only the features it lists, and the package has API
+breaking changes if any check finds them.
+For example, with this configuration [cargo-semver-checks] checks `my_package` three times:
+with the `std` feature only, with the `kv` and `std` features, and with the default features
+plus `serde`.
+
+```toml
+[[package]]
+name = "my_package"
+semver_check_features = [["std"], ["kv", "std"], ["default", "serde"]]
+```
+
+- List features of the package, not of its dependencies, e.g. `"std"` rather than
+  `"dependency/std"`. [cargo-semver-checks] fails if a feature doesn't exist in the current
+  version of the package, and skips it when checking the previous version if only that version
+  lacks it, e.g. because you added the feature in this release.
+- To enable the default features, add `"default"` to the set, e.g.
+  `semver_check_features = [["default"]]` checks only the default features. It works even if the
+  package doesn't define a `default` feature, in which case it enables nothing.
+- An empty set checks the package without features, e.g. `semver_check_features = [[]]`.
+- If `semver_check_features` is not set or is `[]`, [cargo-semver-checks] checks the features
+  described in the [`publish_features`](#the-publish_features-field) section.
+
+Each check builds the documentation of both the current and the previous version of the package,
+so every set makes the semver check slower.
+
+If there are several sets, the report of breaking changes labels the breaking changes found by
+each set with its features, e.g. `=== features ["kv", "std"] ===`.
 
 This field can be overridden in the [`[package]`](#the-package-section) section.
 
@@ -955,6 +1006,12 @@ Overrides the [`workspace.release`](#the-release-field) field.
 - If `false`, don't.
 
 By default, release-plz runs [cargo-semver-checks] if the package is a library.
+
+#### The `semver_check_features` field (`package` section)
+
+Overrides the [`workspace.semver_check_features`](#the-semver_check_features-field) field.
+Set it to `[]` to check the features described in the
+[`publish_features`](#the-publish_features-field) section for this package.
 
 [cargo-semver-checks]: https://github.com/obi1kenobi/cargo-semver-checks
 [git-cliff]: https://git-cliff.org

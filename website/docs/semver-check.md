@@ -20,7 +20,7 @@ Example:
 You can configure whether to run `cargo-semver-checks` or not in the
 [configuration file](config.md#the-semver_check-field).
 To choose the features to check, see
-[`publish_features`](config.md#the-publish_features-field).
+[`semver_check_features`](config.md#the-semver_check_features-field).
 
 ## FAQ
 
