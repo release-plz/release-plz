@@ -655,11 +655,6 @@ If `publish_features` is not set or is empty and `publish_all_features` isn't `t
 [cargo-semver-checks] enables all features except the ones that look unstable or internal, such
 as `unstable`, `nightly` or features starting with `_`.
 
-Set this field if some features are mutually exclusive, intentionally change the public API,
-or need dependencies that aren't available in CI.
-To check only the default features, set it to `["default"]`. If your package doesn't
-have default features, declare `default = []` in its `Cargo.toml`.
-
 #### The `publish_all_features` field
 
 Whether to pass the `--all-features` to `cargo publish` when verifying.
