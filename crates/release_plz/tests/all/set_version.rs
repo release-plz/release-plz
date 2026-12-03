@@ -495,6 +495,40 @@ fn set_version_skips_changelog_when_changelog_update_is_disabled() {
     );
 }
 
+#[test]
+fn set_version_updates_partial_dependency_req_to_prerelease() {
+    let (_temp_dir, project_dir) = copy_fixture("set-version-in-workspace");
+    fs_err::write(
+        project_dir.join("release-plz.toml"),
+        "[workspace]\nchangelog_update = false\n",
+    )
+    .unwrap();
+    let two_dir = project_dir.join("crates/two");
+    let two_path = two_dir.join(CARGO_TOML);
+    let two = fs_err::read_to_string(&two_path).unwrap();
+    fs_err::write(
+        &two_path,
+        format!("{two}\none = {{ path = \"../one\", version = \"0.1\" }}\n"),
+    )
+    .unwrap();
+
+    run_set_version(&project_dir, "one@2.0.0-alpha.1");
+
+    assert_eq!(
+        read_manifest(&project_dir.join("crates/one"))["package"]["version"].as_str(),
+        Some("2.0.0-alpha.1")
+    );
+    assert_eq!(
+        read_manifest(&two_dir)["dependencies"]["one"]["version"].as_str(),
+        Some("2.0.0-alpha.1")
+    );
+    let lockfile = fs_err::read_to_string(project_dir.join("Cargo.lock")).unwrap();
+    assert!(
+        lockfile.contains("name = \"one\"\nversion = \"2.0.0-alpha.1\""),
+        "{lockfile}"
+    );
+}
+
 // Keep the returned temporary directory alive for the duration of the test.
 fn copy_fixture(name: &str) -> (Utf8TempDir, Utf8PathBuf) {
     let fixture_dir = Utf8Path::new("../../tests/fixtures").join(name);

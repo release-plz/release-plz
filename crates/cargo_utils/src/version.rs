@@ -55,10 +55,11 @@ fn assign_partial_req(
     mut pred: semver::Comparator,
 ) -> semver::Comparator {
     pred.major = version.major;
-    if pred.minor.is_some() {
+    // Pre-release tags require major.minor.patch to be formatted by semver and matched by Cargo.
+    if pred.minor.is_some() || !version.pre.is_empty() {
         pred.minor = Some(version.minor);
     }
-    if pred.patch.is_some() {
+    if pred.patch.is_some() || !version.pre.is_empty() {
         pred.patch = Some(version.patch);
     }
     pred.pre = version.pre.clone();
@@ -67,4 +68,66 @@ fn assign_partial_req(
 
 fn unsupported_version_req(req: &str) -> anyhow::Error {
     anyhow::anyhow!("Support for modifying {req} is currently unsupported")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upgrade_requirement;
+
+    #[test]
+    fn upgrade_partial_requirement_to_prerelease_preserves_prerelease_tag() {
+        let cases = [
+            ("1.2", "2.0.0-alpha.1", Some("2.0.0-alpha.1")),
+            ("1", "2.0.0-alpha.1", Some("2.0.0-alpha.1")),
+            ("0.4", "0.5.0-rc.1", Some("0.5.0-rc.1")),
+            ("1.2", "1.2.0-alpha.1", Some("1.2.0-alpha.1")),
+            ("1.2", "1.2.3-beta.2", Some("1.2.3-beta.2")),
+            ("^1.2", "2.0.0-alpha.1", Some("^2.0.0-alpha.1")),
+            ("^1", "2.0.0-alpha.1", Some("^2.0.0-alpha.1")),
+            ("~1.2", "2.0.0-alpha.1", Some("~2.0.0-alpha.1")),
+            ("~1", "2.0.0-alpha.1", Some("~2.0.0-alpha.1")),
+            ("=1.2", "2.0.0-alpha.1", Some("=2.0.0-alpha.1")),
+            ("=1", "2.0.0-alpha.1", Some("=2.0.0-alpha.1")),
+        ];
+
+        for (req, version_str, expected) in cases {
+            let version = semver::Version::parse(version_str).unwrap();
+            let actual = upgrade_requirement(req, &version).unwrap();
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "failed for req={req:?}, version={version_str:?}"
+            );
+            if let Some(new_req) = actual {
+                let parsed = semver::VersionReq::parse(&new_req).unwrap();
+                assert!(
+                    parsed.matches(&version),
+                    "upgraded req {new_req:?} must match {version_str:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn upgrade_partial_requirement_to_stable_preserves_partial_precision() {
+        let cases = [
+            ("1.2", "2.0.0", Some("2.0")),
+            ("1", "2.0.0", Some("2")),
+            ("^1.2", "2.0.0", Some("^2.0")),
+            ("~1.2", "2.0.0", Some("~2.0")),
+            ("=1.2", "2.0.0", Some("=2.0")),
+            ("1.2.0-alpha.1", "1.2.0", Some("1.2.0")),
+            ("1.2", "1.2.3", None),
+        ];
+
+        for (req, version_str, expected) in cases {
+            let version = semver::Version::parse(version_str).unwrap();
+            let actual = upgrade_requirement(req, &version).unwrap();
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "failed for req={req:?}, version={version_str:?}"
+            );
+        }
+    }
 }
