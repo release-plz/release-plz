@@ -1,9 +1,11 @@
+use anyhow::Context as _;
+
 /// Upgrade an existing requirement to a new version.
 ///
 /// Returns `None` if `req` doesn't need to change.
 pub fn upgrade_requirement(req: &str, version: &semver::Version) -> anyhow::Result<Option<String>> {
-    let raw_req =
-        semver::VersionReq::parse(req).expect("semver to generate valid version requirements");
+    let raw_req = semver::VersionReq::parse(req)
+        .with_context(|| format!("invalid version requirement `{req}`"))?;
     if raw_req.comparators.is_empty() {
         // `*` matches every version except pre-releases, which need the full version,
         // with the trade-offs described in `set_comparator`: `*` -> `2.0.0-alpha.1`

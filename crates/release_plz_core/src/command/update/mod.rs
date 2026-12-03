@@ -260,7 +260,10 @@ pub(super) fn update_dependencies(
             let Some(old_req) = dep.get("version").and_then(toml_edit::Item::as_str) else {
                 continue;
             };
-            if let Some(new_req) = upgrade_requirement(old_req, version)? {
+            let new_req = upgrade_requirement(old_req, version).with_context(|| {
+                format!("failed to update the requirement of `{package_name}` in {manifest}")
+            })?;
+            if let Some(new_req) = new_req {
                 dep.insert("version", toml_edit::value(new_req));
                 changed = true;
             }

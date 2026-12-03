@@ -534,6 +534,29 @@ version = "*"
     assert_locked_versions(&project_dir, &[("one", "2.0.0-alpha.1")]);
 }
 
+#[test]
+fn set_version_reports_invalid_dependency_req() {
+    let (_temp_dir, project_dir) = copy_fixture("set-version-in-workspace");
+    let workspace_path = project_dir.join(CARGO_TOML);
+    let workspace = fs_err::read_to_string(&workspace_path).unwrap();
+    // Cargo doesn't validate the requirements of unused workspace dependencies.
+    fs_err::write(
+        &workspace_path,
+        format!(
+            "{workspace}\n[workspace.dependencies]\nunused = {{ package = \"one\", path = \"crates/one\", version = \"not-a-version\" }}\n"
+        ),
+    )
+    .unwrap();
+
+    let stderr = run_set_version_failure(&project_dir, "one@0.1.1");
+    for expected in [
+        "failed to update the requirement of `one` in ",
+        "invalid version requirement `not-a-version`",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
 // Keep the returned temporary directory alive for the duration of the test.
 fn copy_fixture(name: &str) -> (Utf8TempDir, Utf8PathBuf) {
     let fixture_dir = Utf8Path::new("../../tests/fixtures").join(name);
@@ -550,7 +573,7 @@ fn run_set_version_failure(project_dir: &Utf8Path, version: &str) -> String {
         .current_dir(project_dir)
         .args(["set-version", version])
         .assert()
-        .failure();
+        .code(1);
     // The command must fail before updating the manifest.
     assert_eq!(
         fs_err::read_to_string(&manifest_path).unwrap(),
