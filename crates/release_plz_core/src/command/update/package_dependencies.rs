@@ -124,7 +124,10 @@ fn should_update_dependency(
     let Some(old_req) = dep.get("version") else {
         return Ok(include_versionless && kind != DepKind::Development);
     };
-    let old_req = old_req.as_str().unwrap_or("*");
+    // Cargo rejects requirements that aren't strings.
+    let Some(old_req) = old_req.as_str() else {
+        return Ok(false);
+    };
     let should_update_dep = cargo_utils::upgrade_requirement(old_req, next_ver)?.is_some();
     Ok(should_update_dep)
 }

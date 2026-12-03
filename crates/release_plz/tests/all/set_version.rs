@@ -496,7 +496,7 @@ fn set_version_skips_changelog_when_changelog_update_is_disabled() {
 }
 
 #[test]
-fn set_version_updates_partial_dependency_req_to_prerelease() {
+fn set_version_updates_partial_and_wildcard_reqs_to_prerelease() {
     let (_temp_dir, project_dir) = copy_fixture("set-version-in-workspace");
     let two_dir = project_dir.join("crates/two");
     let two_path = two_dir.join(CARGO_TOML);
@@ -508,6 +508,14 @@ fn set_version_updates_partial_dependency_req_to_prerelease() {
 [dependencies.one]
 path = "../one"
 version = "0.1"
+
+[build-dependencies.one]
+path = "../one"
+version = "0.*"
+
+[dev-dependencies.one]
+path = "../one"
+version = "*"
 "#
         ),
     )
@@ -515,10 +523,14 @@ version = "0.1"
 
     run_set_version(&project_dir, "one@2.0.0-alpha.1");
 
-    assert_eq!(
-        read_manifest(&two_dir)["dependencies"]["one"]["version"].as_str(),
-        Some("2.0.0-alpha.1")
-    );
+    let two = read_manifest(&two_dir);
+    for table in ["dependencies", "build-dependencies", "dev-dependencies"] {
+        assert_eq!(
+            two[table]["one"]["version"].as_str(),
+            Some("2.0.0-alpha.1"),
+            "{table}"
+        );
+    }
     assert_locked_versions(&project_dir, &[("one", "2.0.0-alpha.1")]);
 }
 
