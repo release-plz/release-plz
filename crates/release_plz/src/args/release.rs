@@ -9,7 +9,7 @@ use crate::config::Config;
 use super::{
     OutputType,
     config_path::ConfigPath,
-    git_forge::{GitForgeKind, git_forge},
+    git_forge::{GitCredentials, GitForgeKind, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -55,9 +55,8 @@ pub struct Release {
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub repo_url: Option<String>,
 
-    /// Git token used to publish the GitHub/Gitea/GitLab release.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new(), env, hide_env_values=true)]
-    pub git_token: Option<String>,
+    #[command(flatten)]
+    git_credentials: GitCredentials,
 
     /// Kind of git forge.
     #[arg(long, visible_alias = "backend", value_enum)]
@@ -81,16 +80,16 @@ impl Release {
     ) -> anyhow::Result<ReleaseRequest> {
         config.check_publish_fields(&metadata)?;
 
-        let git_release = if let Some(git_token) = &self.git_token {
-            let git_token = SecretString::from(git_token.clone());
-            let repo_url = self.get_repo_url(config)?;
-            let release = release_plz_core::GitRelease {
-                forge: git_forge(repo_url, git_token, self.forge, "create release")?,
-            };
-            Some(release)
-        } else {
-            None
-        };
+        let git_release = self
+            .git_credentials
+            .clone()
+            .resolve(self.forge)?
+            .map(|credentials| {
+                let repo_url = self.get_repo_url(config)?;
+                let forge = git_forge(repo_url, credentials, self.forge, "create release")?;
+                anyhow::Ok(release_plz_core::GitRelease { forge })
+            })
+            .transpose()?;
         let mut req = ReleaseRequest::new(metadata).with_dry_run(self.dry_run);
 
         if let Some(registry) = self.registry {
@@ -191,7 +190,7 @@ mod tests {
             token: None,
             dry_run: false,
             repo_url: None,
-            git_token: None,
+            git_credentials: GitCredentials::default(),
             forge: None,
             config: ConfigPath::default(),
             output: None,
@@ -209,5 +208,30 @@ mod tests {
         let expected = release_plz_core::ReleaseConfig::default();
         assert_eq!(pkg_config, expected);
         assert!(pkg_config.git_release().is_enabled());
+    }
+
+    #[test]
+    fn git_token_type_job_is_accepted_for_gitlab_release() {
+        use clap::Parser as _;
+
+        let release_args = Release::try_parse_from([
+            "release",
+            "--forge",
+            "gitlab",
+            "--repo-url",
+            "https://gitlab.example.com/group/repo",
+            "--git-token",
+            "secret",
+            "--git-token-type",
+            "job",
+        ])
+        .unwrap();
+        let config: Config = toml::from_str("").unwrap();
+
+        assert!(
+            release_args
+                .release_request(&config, fake_metadata())
+                .is_ok()
+        );
     }
 }
