@@ -49,6 +49,15 @@ url = "2.5.7"
 walkdir = "2.5.0"
 wiremock = "0.6.5"
 
+# `git-cliff-core` depends on `next_version` from crates.io.
+# Without this patch, `Cargo.lock` keeps a stale crates.io copy pinned,
+# which breaks `cargo publish` of `release_plz_core` after a `next_version` release.
+# With it, `git-cliff-core` is built against the local `next_version`, so a breaking
+# change to the API it uses requires a semver-incompatible bump of `next_version`
+# (e.g. from 0.3 to 0.4) in the same PR.
+[patch.crates-io]
+next_version = { path = "crates/next_version" }
+
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 closure_returning_async_block = "warn"
