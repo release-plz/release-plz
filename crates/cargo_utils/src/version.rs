@@ -59,10 +59,6 @@ fn assign_partial_req(
     // A pre-release needs all three components: semver prints the pre-release tag only
     // when minor and patch are set, and Cargo matches a pre-release only against a
     // pre-release requirement on the same major.minor.patch.
-    // Trade-offs: every later release rewrites the full requirement (`2.0.0` -> `2.0.1`)
-    // and releases the dependent, and the range can narrow: `~1` -> `~2.0.0-alpha.1`
-    // excludes `2.1.0`. Range operators would keep the bounds, but `set_comparator`
-    // rejects them.
     let is_prerelease = !version.pre.is_empty();
     pred.major = version.major;
     pred.minor = (is_prerelease || pred.minor.is_some()).then_some(version.minor);
