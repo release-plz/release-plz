@@ -123,7 +123,7 @@ impl GitRepo {
 
         Ok(release_tags
             .into_iter()
-            .find(|(_, version)| version <= max_version))
+            .find(|(_, version)| version.cmp_precedence(max_version).is_le()))
     }
 
     /// Get the commit associated with the tag (either an annotated tag, or a lightweight tag)
