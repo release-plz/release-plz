@@ -5,9 +5,7 @@ pub fn upgrade_requirement(req: &str, version: &semver::Version) -> anyhow::Resu
     let raw_req =
         semver::VersionReq::parse(req).expect("semver to generate valid version requirements");
     if raw_req.comparators.is_empty() {
-        // `*` matches every version except pre-releases, which need the full version,
-        // with the trade-offs described in `set_comparator`: `*` -> `2.0.0-alpha.1`
-        // excludes `3.0.0`.
+        // `*` matches every version except pre-releases, which need the full version.
         let semver::Version {
             major,
             minor,
@@ -50,10 +48,6 @@ fn set_comparator(
     // pre-release requirement on the same major.minor.patch. A wildcard can't carry a
     // pre-release, so `1.*` uses the caret operator and `1.2.*` the tilde one: with
     // `1.2.3-rc.1`, they become `1.2.3-rc.1` and `~1.2.3-rc.1`.
-    // Trade-offs: every later release rewrites the full requirement (`2.0.0` -> `2.0.1`)
-    // and releases the dependent, and the range can narrow: `~1` -> `~2.0.0-alpha.1` and
-    // `0.*` -> `^0.5.0-rc.1` exclude the next minor. Range operators would keep the
-    // bounds, but they're rejected above.
     let is_prerelease = !version.pre.is_empty();
     if is_prerelease && pred.op == Wildcard {
         pred.op = if pred.minor.is_some() { Tilde } else { Caret };
