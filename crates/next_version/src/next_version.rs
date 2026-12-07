@@ -3,18 +3,23 @@ use semver::Version;
 use crate::VersionUpdater;
 
 pub trait NextVersion {
+    #[must_use]
     fn next<I>(&self, commits: I) -> Self
     where
         I: IntoIterator,
         I::Item: AsRef<str>;
 
     /// Increments the major version number.
+    #[must_use]
     fn increment_major(&self) -> Self;
     /// Increments the minor version number.
+    #[must_use]
     fn increment_minor(&self) -> Self;
     /// Increments the patch version number.
+    #[must_use]
     fn increment_patch(&self) -> Self;
     /// Increments the prerelease version number.
+    #[must_use]
     fn increment_prerelease(&self) -> Self;
 }
 
@@ -85,14 +90,10 @@ impl NextVersion for Version {
 }
 
 fn increment_last_identifier(release: &str) -> String {
-    match release.rsplit_once('.') {
-        Some((left, right)) => {
-            if let Ok(right_num) = right.parse::<u32>() {
-                format!("{left}.{}", right_num + 1)
-            } else {
-                format!("{release}.1")
-            }
-        }
+    let last_start = release.rfind('.').map_or(0, |dot| dot + 1);
+    let (prefix, last) = release.split_at(last_start);
+    match last.parse::<u32>().ok().and_then(|num| num.checked_add(1)) {
+        Some(next) => format!("{prefix}{next}"),
         None => format!("{release}.1"),
     }
 }
