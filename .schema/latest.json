@@ -69,7 +69,8 @@
         "release_always": null,
         "release_commits": null,
         "repo_url": null,
-        "semver_check": null
+        "semver_check": null,
+        "semver_check_features": null
       }
     }
   },
@@ -434,7 +435,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` is set.",
           "type": [
             "boolean",
             "null"
@@ -450,7 +451,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` is set.",
           "type": [
             "array",
             "null"
@@ -482,6 +483,21 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets that cargo-semver-checks checks one by one, instead of the publish features.\nA set enables only its features. `default` enables the default features, if any.\nE.g. `[[], [\"default\"], [\"std\", \"serde\"]]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minItems": 1
         },
         "version_group": {
           "title": "Version group",
@@ -771,7 +787,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` is set.",
           "type": [
             "boolean",
             "null"
@@ -787,7 +803,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` is set.",
           "type": [
             "array",
             "null"
@@ -852,6 +868,21 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets that cargo-semver-checks checks one by one, instead of the publish features.\nA set enables only its features. `default` enables the default features, if any.\nE.g. `[[], [\"default\"], [\"std\", \"serde\"]]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minItems": 1
         }
       },
       "additionalProperties": false
