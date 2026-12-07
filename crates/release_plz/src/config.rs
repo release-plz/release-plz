@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use cargo_utils::to_utf8_pathbuf;
 use release_plz_core::{
-    GitReleaseConfig, ReleaseRequest,
+    GitReleaseConfig, Publishable as _, ReleaseRequest,
     set_version::SetVersionRequest,
     update_request::{DEFAULT_MAX_ANALYZE_COMMITS, UpdateRequest},
 };
@@ -53,19 +53,20 @@ where
 impl Config {
     /// Package-specific configurations merged with the workspace defaults.
     ///
-    /// Returns an error if the `git_only` and `publish` settings are invalid
-    /// in the workspace defaults or in any merged package configuration.
+    /// Returns an error if the settings are invalid in the workspace defaults or
+    /// in any merged package configuration.
     /// The workspace defaults are validated even if no package is configured.
     fn merged_packages(&self) -> anyhow::Result<Vec<(&str, PackageSpecificConfig)>> {
         let defaults = &self.workspace.packages_defaults;
-        validate_git_only_settings(defaults.git_only, defaults.publish)
-            .context("Wrong workspace context")?;
+        defaults.validate().context("Wrong workspace context")?;
 
         self.package
             .iter()
             .map(|p| {
                 let config = p.config.clone().merge(defaults.clone());
-                validate_git_only_settings(config.common.git_only, config.common.publish)
+                config
+                    .common
+                    .validate()
                     .with_context(|| format!("Wrong configuration of package {}", p.name))?;
                 Ok((p.name.as_str(), config))
             })
@@ -135,16 +136,30 @@ impl Config {
         }
         Ok(release_request)
     }
-}
 
-fn validate_git_only_settings(git_only: Option<bool>, publish: Option<bool>) -> anyhow::Result<()> {
-    if git_only == Some(true) && publish == Some(true) {
-        anyhow::bail!(
-            "Config options 'git_only' and 'publish' are mutually exclusive: \
-            git-only packages are never published, so remove `publish = true`."
-        );
+    /// Errors if a package's Cargo.toml makes it unpublishable (e.g. `publish = false` or
+    /// `publish = []`), but its `[[package]]` section sets `publish = true`.
+    ///
+    /// A `publish` field that is unset or inherited from the `[workspace]` section isn't checked:
+    /// release-plz doesn't publish these packages anyway.
+    pub fn check_publish_fields(&self, metadata: &cargo_metadata::Metadata) -> anyhow::Result<()> {
+        let workspace_packages = metadata.workspace_packages();
+        let explicitly_published = self
+            .package
+            .iter()
+            .filter(|p| p.config.common.publish == Some(true));
+        for package_config in explicitly_published {
+            let is_unpublishable = workspace_packages
+                .iter()
+                .any(|p| p.name.as_str() == package_config.name && !p.is_publishable());
+            anyhow::ensure!(
+                !is_unpublishable,
+                "Package `{}` can't be published by release-plz because of its Cargo.toml. Remove `publish = true` from its `[[package]]` section in the release-plz configuration. Learn more at https://release-plz.dev/docs/faq#what-packages-does-release-plz-publish",
+                package_config.name
+            );
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Config at the `[workspace]` level.
@@ -226,7 +241,7 @@ impl Default for Workspace {
             publish_timeout: None,
             release_commits: None,
             release_always: None,
-            max_analyze_commits: default_max_analyze_commits(),
+            max_analyze_commits: Some(DEFAULT_MAX_ANALYZE_COMMITS),
         }
     }
 }
@@ -241,7 +256,7 @@ impl Workspace {
 }
 
 fn default_max_analyze_commits() -> Option<u32> {
-    Some(DEFAULT_MAX_ANALYZE_COMMITS)
+    Workspace::default().max_analyze_commits
 }
 
 /// Parse the duration from the input string.
@@ -361,10 +376,8 @@ impl From<PackageConfig> for release_plz_core::ReleaseConfig {
 
 fn git_release(config: &PackageConfig) -> GitReleaseConfig {
     let is_git_release_enabled = config.git_release_enable != Some(false);
-    let git_release_type: release_plz_core::ReleaseType = config
-        .git_release_type
-        .map(|release_type| release_type.into())
-        .unwrap_or_default();
+    let git_release_type: release_plz_core::ReleaseType =
+        config.git_release_type.map_or_default(Into::into);
     let is_git_release_draft = config.git_release_draft == Some(true);
     let git_release_name = config.git_release_name.clone();
     let git_release_body = config.git_release_body.clone();
@@ -449,14 +462,23 @@ pub struct PackageConfig {
     pub publish_no_verify: Option<bool>,
     /// # Publish Features
     /// If `["a", "b", "c"]`, add the `--features=a,b,c` flag to the `cargo publish` command.
+    /// cargo-semver-checks then checks the default features plus `a`, `b` and `c`,
+    /// unless `publish_all_features` is `true` or `semver_check_features` is set.
     pub publish_features: Option<Vec<String>>,
     /// # Publish All Features
     /// If `true`, add the `--all-features` flag to the `cargo publish` command.
+    /// cargo-semver-checks then checks all features, unless `semver_check_features` is set.
     pub publish_all_features: Option<bool>,
     /// # Semver Check
     /// Controls when to run cargo-semver-checks.
     /// If unspecified, run cargo-semver-checks if the package is a library.
     pub semver_check: Option<bool>,
+    /// # Semver Check Features
+    /// Feature sets that cargo-semver-checks checks one by one, instead of the publish features.
+    /// A set enables only its features. `default` enables the default features, if any.
+    /// E.g. `[[], ["default"], ["std", "serde"]]`.
+    #[schemars(length(min = 1))]
+    pub semver_check_features: Option<Vec<Vec<String>>>,
     /// # Release
     /// Used to toggle off the update/release process for a workspace or package.
     pub release: Option<bool>,
@@ -483,6 +505,9 @@ impl From<PackageConfig> for release_plz_core::UpdateConfig {
             custom_minor_increment_regex: config.custom_minor_increment_regex,
             custom_major_increment_regex: config.custom_major_increment_regex,
             git_only: config.git_only,
+            publish_features: config.publish_features.unwrap_or_default(),
+            publish_all_features: config.publish_all_features == Some(true),
+            semver_check_features: config.semver_check_features,
         }
     }
 }
@@ -498,10 +523,26 @@ impl From<PackageSpecificConfig> for release_plz_core::PackageUpdateConfig {
 }
 
 impl PackageConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !(self.git_only == Some(true) && self.publish == Some(true)),
+            "Config options 'git_only' and 'publish' are mutually exclusive: \
+            git-only packages are never published, so remove `publish = true`."
+        );
+        anyhow::ensure!(
+            self.semver_check_features
+                .as_ref()
+                .is_none_or(|sets| !sets.is_empty()),
+            "`semver_check_features` can't be empty. To disable the semver check, set `semver_check = false`."
+        );
+        Ok(())
+    }
+
     /// Merge the package-specific configuration with the global configuration.
     pub fn merge(self, default: Self) -> Self {
         Self {
             semver_check: self.semver_check.or(default.semver_check),
+            semver_check_features: self.semver_check_features.or(default.semver_check_features),
             changelog_path: self.changelog_path.or(default.changelog_path),
             changelog_update: self.changelog_update.or(default.changelog_update),
             features_always_increment_minor: self
@@ -895,6 +936,22 @@ unknown = false"#;
             unknown field `unknown`
         "]]
         .assert_eq(&error);
+    }
+
+    #[test]
+    fn empty_semver_check_features_are_rejected() {
+        let config: Config = toml::from_str(
+            r#"
+            [[package]]
+            name = "crate1"
+            semver_check_features = []
+            "#,
+        )
+        .unwrap();
+
+        let error = config.merged_packages().unwrap_err();
+        expect_test::expect!["Wrong configuration of package crate1: `semver_check_features` can't be empty. To disable the semver check, set `semver_check = false`."]
+        .assert_eq(&format!("{error:#}"));
     }
 
     #[test]

@@ -53,6 +53,7 @@ publish = false # disable `cargo publish` for `package_a`
 [[package]]
 name = "package_b"
 semver_check = true # enable semver_check for `package_b`
+semver_check_features = [[], ["default"]] # check the API without features and with the default ones
 publish_no_verify = true # add `--no-verify` to `cargo publish` for `package_b`
 publish_features = ["a", "b"] # add `--features=a,b` to `cargo publish` for `package_b`
 publish_all_features = true # add `--all-features` to `cargo publish` for `package_b`
@@ -111,6 +112,8 @@ the following sections:
     packages.
   - [`repo_url`](#the-repo_url-field) — Repository URL.
   - [`semver_check`](#the-semver_check-field) — Run [cargo-semver-checks].
+  - [`semver_check_features`](#the-semver_check_features-field) — Feature sets to check with
+    [cargo-semver-checks].
 - [`[[package]]`](#the-package-section) — Package-specific configurations.
   - [`name`](#the-name-field) — Package name. *(Required)*.
   - [`changelog_include`](#the-changelog_include-field) — Include commits from other packages.
@@ -142,6 +145,8 @@ the following sections:
     — Pass `--all-features` to `cargo publish`.
   - [`release`](#the-release-field-package-section) - Enable the processing of this package.
   - [`semver_check`](#the-semver_check-field-package-section) — Run [cargo-semver-checks].
+  - [`semver_check_features`](#the-semver_check_features-field-package-section) — Feature sets
+    to check with [cargo-semver-checks].
   - [`version_group`](#the-version_group-field) — Group of packages with the same version.
 - [`[changelog]`](#the-changelog-section) — Changelog configuration.
   - [`header`](#the-header-field) — Changelog header.
@@ -646,12 +651,35 @@ Pass a list of features to use for verification by `cargo publish`.
   `cargo publish`.
 - If not set or if it is empty, no list of features will be passed to `cargo publish`.
 
+If `publish_features` is set to `["a", "b"]` and
+[`publish_all_features`](#the-publish_all_features-field) isn't `true`,
+[cargo-semver-checks] enables the default features plus `a` and `b`, like `cargo publish`.
+Since [cargo-semver-checks] can only enable features of the package itself:
+
+- `package_name/feature` and `package_name?/feature` become `feature`.
+- `dependency/feature` becomes `dependency` if `dependency` is an optional dependency and the
+  package has a feature named after it, because `cargo publish` enables that feature.
+- Other features of dependencies, such as `dependency?/feature` and features of required
+  dependencies, are ignored.
+
+If `publish_features` is not set or is empty and `publish_all_features` isn't `true`,
+[cargo-semver-checks] enables all features except the ones that look unstable or internal, such
+as `unstable`, `nightly` or features starting with `_`.
+
+To check other features with [cargo-semver-checks], set
+[`semver_check_features`](#the-semver_check_features-field), which takes precedence over
+`publish_features` and `publish_all_features`.
+
 #### The `publish_all_features` field
 
 Whether to pass the `--all-features` to `cargo publish` when verifying.
 
 - If `true`, `release-plz` adds the `--all-features` flag to `cargo publish`.
 - If `false`, `release-plz` doesn't add the `--all-features` flag to `cargo publish`.
+
+If `true` and [`semver_check_features`](#the-semver_check_features-field) isn't set,
+[cargo-semver-checks] checks the API with all features enabled,
+regardless of [`publish_features`](#the-publish_features-field).
 
 #### The `publish_timeout` field
 
@@ -802,6 +830,49 @@ API breaking changes of your package:
 [cargo-semver-checks] only works with packages containing a library.
 :::
 
+By default, the features to check depend on [`publish_features`](#the-publish_features-field).
+To choose other features, see [`semver_check_features`](#the-semver_check_features-field).
+
+This field can be overridden in the [`[package]`](#the-package-section) section.
+
+#### The `semver_check_features` field
+
+Sets of features to check with [cargo-semver-checks], instead of the
+[publish features](#the-publish_features-field).
+Release-plz runs [cargo-semver-checks] once per set, enabling only the features of the set, like
+`cargo check --no-default-features --features=...`.
+`default` enables the default features, if any.
+
+Use this field to:
+
+- Check APIs that exist only without some features, e.g. with `#[cfg(not(feature = "std"))]`.
+- Check several combinations of features.
+- Skip features that your CI can't build, e.g. because they need a toolkit that isn't installed.
+
+Example:
+
+```toml
+[[package]]
+name = "my_package"
+# Check the API without features, with the default features,
+# and with the `std` and `serde` features.
+semver_check_features = [[], ["default"], ["std", "serde"]]
+```
+
+Release-plz reports API breaking changes if any set has them.
+When checking more than one set, each report of breaking changes starts with the features of its
+set, e.g. `Features: std, serde` or `Features: (none)` for the empty set.
+
+Release-plz passes the feature names to [cargo-semver-checks] as they are, so each package
+checked with this field must have the features of every set, except `default`.
+In the `[workspace]` section, only use sets that every package supports, such as `[]` and
+`["default"]`.
+
+If not set, the features to check depend on [`publish_features`](#the-publish_features-field)
+and [`publish_all_features`](#the-publish_all_features-field).
+This field can't be an empty list: to disable the check, set
+[`semver_check = false`](#the-semver_check-field).
+
 This field can be overridden in the [`[package]`](#the-package-section) section.
 
 ### The `[[package]]` section
@@ -941,6 +1012,10 @@ Overrides the [`workspace.release`](#the-release-field) field.
 - If `false`, don't.
 
 By default, release-plz runs [cargo-semver-checks] if the package is a library.
+
+#### The `semver_check_features` field (`package` section)
+
+Overrides the [`workspace.semver_check_features`](#the-semver_check_features-field) field.
 
 [cargo-semver-checks]: https://github.com/obi1kenobi/cargo-semver-checks
 [git-cliff]: https://git-cliff.org
