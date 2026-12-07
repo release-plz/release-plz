@@ -12,6 +12,7 @@ pub fn disable_cargo_quiet(command: &mut Command) -> &mut Command {
     command.env(CARGO_TERM_QUIET, FALSE)
 }
 
+#[must_use]
 pub fn cargo_metadata_command() -> cargo_metadata::MetadataCommand {
     let mut command = cargo_metadata::MetadataCommand::new();
     disable_cargo_metadata_quiet(&mut command);
@@ -38,9 +39,11 @@ pub fn workspace_package<'a>(
     package_name: &str,
 ) -> anyhow::Result<&'a Package> {
     metadata
-        .workspace_packages()
-        .into_iter()
-        .find(|package| package.name == package_name)
+        .packages
+        .iter()
+        .find(|package| {
+            package.name == package_name && metadata.workspace_members.contains(&package.id)
+        })
         .with_context(|| {
             format!(
                 "cannot find package {package_name:?} in workspace {:?}",
