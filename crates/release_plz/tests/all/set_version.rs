@@ -688,7 +688,7 @@ fn set_version_does_not_write_files_if_a_changelog_is_invalid() {
 }
 
 #[test]
-fn set_version_updates_partial_dependency_req_to_prerelease() {
+fn set_version_updates_partial_and_wildcard_reqs_to_prerelease() {
     let (_temp_dir, project_dir) = copy_fixture("set-version-in-workspace");
     let two_dir = project_dir.join("crates/two");
     let two_path = two_dir.join(CARGO_TOML);
@@ -700,6 +700,14 @@ fn set_version_updates_partial_dependency_req_to_prerelease() {
 [dependencies.one]
 path = "../one"
 version = "0.1"
+
+[build-dependencies.one]
+path = "../one"
+version = "0.*"
+
+[dev-dependencies.one]
+path = "../one"
+version = "*"
 "#
         ),
     )
@@ -707,11 +715,38 @@ version = "0.1"
 
     run_set_version(&project_dir, "one@2.0.0-alpha.1");
 
-    assert_eq!(
-        read_manifest(&two_dir)["dependencies"]["one"]["version"].as_str(),
-        Some("2.0.0-alpha.1")
-    );
+    let two = read_manifest(&two_dir);
+    for table in ["dependencies", "build-dependencies", "dev-dependencies"] {
+        assert_eq!(
+            two[table]["one"]["version"].as_str(),
+            Some("2.0.0-alpha.1"),
+            "{table}"
+        );
+    }
     assert_locked_versions(&project_dir, &[("one", "2.0.0-alpha.1")]);
+}
+
+#[test]
+fn set_version_reports_invalid_dependency_req() {
+    let (_temp_dir, project_dir) = copy_fixture("set-version-in-workspace");
+    let workspace_path = project_dir.join(CARGO_TOML);
+    let workspace = fs_err::read_to_string(&workspace_path).unwrap();
+    // Cargo doesn't validate the requirements of unused workspace dependencies.
+    fs_err::write(
+        &workspace_path,
+        format!(
+            "{workspace}\n[workspace.dependencies]\nunused = {{ package = \"one\", path = \"crates/one\", version = \"not-a-version\" }}\n"
+        ),
+    )
+    .unwrap();
+
+    let stderr = run_set_version_failure(&project_dir, "one@0.1.1");
+    for expected in [
+        "failed to update the requirement of `one` in ",
+        "invalid version requirement `not-a-version`",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
 }
 
 // Keep the returned temporary directory alive for the duration of the test.
@@ -731,7 +766,7 @@ fn run_set_version_failure(project_dir: &Utf8Path, args: &str) -> String {
         .arg("set-version")
         .args(args.split(' '))
         .assert()
-        .failure();
+        .code(1);
     // The command must fail before updating the manifest.
     assert_eq!(
         fs_err::read_to_string(&manifest_path).unwrap(),

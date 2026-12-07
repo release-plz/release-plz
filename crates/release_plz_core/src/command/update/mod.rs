@@ -256,12 +256,14 @@ pub(super) fn update_dependencies(
 
         let mut changed = false;
         for dep in deps_to_update {
-            let old_req = dep
-                .get("version")
-                .expect("filter ensures this")
-                .as_str()
-                .unwrap_or("*");
-            if let Some(new_req) = upgrade_requirement(old_req, version)? {
+            // Cargo rejects requirements that aren't strings.
+            let Some(old_req) = dep.get("version").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let new_req = upgrade_requirement(old_req, version).with_context(|| {
+                format!("failed to update the requirement of `{package_name}` in {manifest}")
+            })?;
+            if let Some(new_req) = new_req {
                 dep.insert("version", toml_edit::value(new_req));
                 changed = true;
             }
