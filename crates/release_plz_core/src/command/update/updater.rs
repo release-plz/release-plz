@@ -331,16 +331,7 @@ impl Updater<'_> {
             .collect();
 
         let mut packages_diffs = self.fill_commits(packages_diffs_res?, repository).await?;
-        // Snapshot only histories another package includes before adding commits to diffs.
-        let included_packages: HashSet<String> = packages_diffs
-            .iter()
-            .flat_map(|(p, _)| self.req.get_package_config(&p.name).changelog_include)
-            .collect();
-        let packages_commits: HashMap<String, Vec<Commit>> = packages_diffs
-            .iter()
-            .filter(|(p, _)| included_packages.contains(p.name.as_str()))
-            .map(|(p, d)| (p.name.to_string(), d.commits.clone()))
-            .collect();
+        self.include_changelog_commits(&mut packages_diffs);
 
         let semver_check_target_dir = semver_check::TargetDir::new(self.req.cargo_metadata());
         let check_semver = |(p, diff): &mut (&Package, Diff)| -> anyhow::Result<()> {
@@ -349,11 +340,6 @@ impl Updater<'_> {
                 let package_path = get_package_path(p, repository, self.project.root())
                     .context("can't retrieve package path")?;
                 let package_config = self.req.get_package_config(&p.name);
-                for pkg_to_include in &package_config.changelog_include {
-                    if let Some(commits) = packages_commits.get(pkg_to_include) {
-                        diff.include_commits(commits);
-                    }
-                }
                 if diff.should_update_version()
                     && should_check_semver(p, registry_package, package_config.semver_check())
                 {
@@ -418,6 +404,30 @@ impl Updater<'_> {
         })?;
 
         Ok(packages_diffs)
+    }
+
+    fn include_changelog_commits(&self, packages_diffs: &mut [(&Package, Diff)]) {
+        // Snapshot only histories another package includes before adding commits to diffs.
+        let included_packages: HashSet<String> = packages_diffs
+            .iter()
+            .flat_map(|(p, _)| self.req.get_package_config(&p.name).changelog_include)
+            .collect();
+        if included_packages.is_empty() {
+            return;
+        }
+        let packages_commits: HashMap<String, Vec<Commit>> = packages_diffs
+            .iter()
+            .filter(|(p, _)| included_packages.contains(p.name.as_str()))
+            .map(|(p, d)| (p.name.to_string(), d.commits.clone()))
+            .collect();
+        for (p, diff) in packages_diffs {
+            let package_config = self.req.get_package_config(&p.name);
+            for pkg_to_include in &package_config.changelog_include {
+                if let Some(commits) = packages_commits.get(pkg_to_include) {
+                    diff.include_commits(commits);
+                }
+            }
+        }
     }
 
     fn packages_to_process(&self) -> Vec<&Package> {

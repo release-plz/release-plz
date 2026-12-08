@@ -442,6 +442,84 @@ changelog_include = ["core"]
     assert!(changelog.contains("break core"), "{changelog}");
 }
 
+#[test]
+fn changelog_include_includes_commits_on_initial_git_only_release() {
+    let config = r#"
+[workspace]
+git_only = true
+semver_check = false
+changelog_update = false
+[[package]]
+name = "app"
+changelog_update = true
+changelog_include = ["member"]
+"#;
+    let (temp_dir, repo) = init_workspace(
+        &[
+            ("app", "version = \"0.1.0\"\n"),
+            ("member", "version = \"0.1.0\"\n"),
+        ],
+        "",
+        config,
+    );
+    repo.tag_lightweight("app-v0.1.0-beta.1").unwrap();
+    change_package(&repo, "app", "feat: update app");
+    change_package(&repo, "member", "feat!: update member");
+
+    release_plz_cmd(&temp_dir.path().join("target"))
+        .current_dir(repo.directory())
+        .arg("update")
+        .env("CARGO_NET_OFFLINE", "true")
+        .assert()
+        .success();
+
+    assert_locked_versions(repo.directory(), &[("app", "0.1.0"), ("member", "0.1.0")]);
+    assert!(!repo.directory().join("member/CHANGELOG.md").exists());
+    let changelog = fs_err::read_to_string(repo.directory().join("app/CHANGELOG.md")).unwrap();
+    assert!(changelog.contains("## [0.1.0]"), "{changelog}");
+    assert!(changelog.contains("update app"), "{changelog}");
+    assert!(changelog.contains("update member"), "{changelog}");
+    assert_eq!(changelog.matches("add README").count(), 1, "{changelog}");
+}
+
+#[test]
+fn changelog_include_includes_commits_for_unreleased_registry_package() {
+    let config = r#"
+[workspace]
+semver_check = false
+[[package]]
+name = "app"
+changelog_include = ["core"]
+"#;
+    let (temp_dir, repo) = init_workspace(
+        &[
+            ("app", "version = \"0.1.0\"\n"),
+            ("core", "version = \"1.0.0\"\n"),
+        ],
+        "",
+        config,
+    );
+    repo.tag_lightweight("core-v1.0.0").unwrap();
+    fs_err::write(
+        temp_dir.path().join("registry/Cargo.toml"),
+        "[workspace]\nmembers = [\"core\"]\nresolver = \"3\"\n",
+    )
+    .unwrap();
+    fs_err::remove_dir_all(temp_dir.path().join("registry/app")).unwrap();
+    generate_lockfile(&temp_dir.path().join("registry"));
+    change_package(&repo, "app", "feat: update app");
+    change_package(&repo, "core", "feat!: break core");
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_locked_versions(repo.directory(), &[("app", "0.1.0"), ("core", "2.0.0")]);
+    let changelog = fs_err::read_to_string(repo.directory().join("app/CHANGELOG.md")).unwrap();
+    assert!(changelog.contains("## [0.1.0]"), "{changelog}");
+    assert!(changelog.contains("update app"), "{changelog}");
+    assert!(changelog.contains("break core"), "{changelog}");
+    assert_eq!(changelog.matches("add README").count(), 1, "{changelog}");
+}
+
 #[tokio::test]
 async fn update_relocated_workspace_preserves_original_manifests() {
     let (temp_dir, repo) = released_workspace(
