@@ -5,11 +5,10 @@ use regex::Regex;
 /// Build a regex from a Tera template for matching release tags.
 /// The template supports `{{ package }}` and `{{ version }}` variables.
 /// - `{{ package }}` is replaced with the escaped package name
-/// - `{{ version }}` is replaced with a semver capture group, including pre-release and build
-///   metadata
+/// - `{{ version }}` is replaced with a semver capture group, including pre-release
 ///
 /// For example, template `{{ package }}-v{{ version }}` with package "mylib"
-/// becomes regex `^mylib-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$`
+/// becomes regex `^mylib-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$`
 ///
 /// ## Why not use `LazyLock`?
 ///
@@ -42,10 +41,11 @@ pub(crate) fn get_release_regex(template: &str, package_name: &str) -> anyhow::R
     // Replace the escaped placeholder with a capture group that matches semver.
     // The placeholder "0.0.0-VERSION-PLACEHOLDER" becomes a loose semver pattern:
     // tags that match it but aren't valid semver are rejected when the version is parsed.
+    // Build metadata isn't matched: tags that differ only in it would be the same release.
     // We must escape the placeholder too since `regex::escape` was applied to the whole string.
     let pattern = escaped.replace(
         &regex::escape(VERSION_PLACEHOLDER),
-        r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)",
+        r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)",
     );
 
     // Anchor the pattern with ^ and $ to ensure we match the entire tag string,
@@ -70,12 +70,13 @@ mod tests {
         assert!(!regex.is_match("1.2.3")); // missing v
         assert!(!regex.is_match("v1.2")); // incomplete semver
         assert!(!regex.is_match("v1.2.3.4")); // too many parts
+        assert!(!regex.is_match("v1.2.3+build.5")); // build metadata
 
         // Captures version correctly
         let captures = regex.captures("v1.2.3").unwrap();
         assert_eq!(captures.get(1).unwrap().as_str(), "1.2.3");
-        let captures = regex.captures("v1.0.0-rc.1+build.5").unwrap();
-        assert_eq!(captures.get(1).unwrap().as_str(), "1.0.0-rc.1+build.5");
+        let captures = regex.captures("v1.0.0-rc.1").unwrap();
+        assert_eq!(captures.get(1).unwrap().as_str(), "1.0.0-rc.1");
     }
 
     #[test]
