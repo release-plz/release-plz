@@ -1523,7 +1523,7 @@ dependencies = [
  "glob",
  "humantime-serde",
  "indexmap",
- "next_version 0.3.6 (registry+https://github.com/rust-lang/crates.io-index)",
+ "next_version",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "regex",
@@ -3387,17 +3387,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "next_version"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73b5b879ac0139cafc0314a31eb2bb3fae637ed40b37dd1d0cc2db2923387b76"
-dependencies = [
- "git-conventional 1.1.0",
- "regex",
- "semver",
-]
-
-[[package]]
 name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4308,7 +4297,7 @@ dependencies = [
  "git2",
  "git_cmd",
  "ignore",
- "next_version 0.3.6",
+ "next_version",
  "parse-changelog",
  "regex",
  "reqwest",
