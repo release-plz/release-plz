@@ -22,6 +22,46 @@ to the CI/CD variables:
 7. Configure this email address as a variable named `RELEASE_PLZ_BOT_EMAIL` in
    Settings -> CI/CD -> Variables -> Add variable
 
+<!-- BEGIN LLM-drafted text (Claude Code); must be reviewed by a human before submission -->
+
+### Token types
+
+`--git-token-type` selects how `release-plz` sends the token to the GitLab API
+(`release` and `update` accept it; env var: `RELEASE_PLZ_GIT_TOKEN_TYPE`):
+
+- `personal-access` (default, alias `pat`): sent as the `PRIVATE-TOKEN` header.
+  Use this for the project or group access token described above.
+- `job`: sent as the `JOB-TOKEN` header.
+  Use this for the CI/CD job token, `CI_JOB_TOKEN`.
+
+If no git token is set and `GITLAB_CI=true`,
+`release-plz` uses `CI_JOB_TOKEN` with `--git-token-type job`.
+This matches the CI auto-login of the `glab` CLI.
+Setting a type other than `job` when only `CI_JOB_TOKEN` is available is an error.
+
+#### Job token requirements and limitations
+
+GitLab restricts what a job token can do.
+See the [GitLab documentation](https://docs.gitlab.com/ci/jobs/ci_job_token/) for the current list.
+
+With a job token:
+
+- `release-plz release` creates tags with `git push` and creates the release with the Releases API.
+- Git pushes (of tags and release branches) require
+  "Allow Git push requests to the repository" to be enabled in
+  Settings -> CI/CD -> Job token permissions.
+- `release-plz release-pr` opens and updates the release MR with
+  [git push options](https://docs.gitlab.com/topics/git/commit/#push-options-for-merge-requests),
+  because job tokens can't create or edit merge requests through the API.
+  The MR title, description, draft state, target branch and labels are set when pushing.
+  Closing outdated release MRs still needs the API, so it fails with a job token.
+- GitLab doesn't accept job tokens for GraphQL requests,
+  so `release-plz` doesn't look up the GitLab usernames of commit authors.
+
+Use a project or group access token if you need the full set of `release-plz` features.
+
+<!-- END LLM-drafted text -->
+
 ## 2. Include the component in your `.gitlab-ci.yml` file
 
 ```yaml

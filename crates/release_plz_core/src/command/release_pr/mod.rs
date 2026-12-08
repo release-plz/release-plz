@@ -299,11 +299,25 @@ async fn create_pr(git_client: &GitClient, repo: &Repo, pr: &Pr) -> anyhow::Resu
     if git_client.forge == ForgeType::Github {
         github_create_release_branch(git_client, repo, &pr.branch, &pr.title).await?;
     } else {
-        create_release_branch(repo, &pr.branch, &pr.title)?;
+        let push_options = if git_client.can_edit_prs_with_api() {
+            Vec::new()
+        } else {
+            pr.gitlab_push_options()
+        };
+        create_release_branch(repo, &pr.branch, &pr.title, &push_options)?;
     }
     debug!("changes committed to release branch {}", pr.branch);
 
-    let git_pr = git_client.open_pr(pr).await.context("Failed to open PR")?;
+    let git_pr = if git_client.can_edit_prs_with_api() {
+        git_client.open_pr(pr).await.context("Failed to open PR")?
+    } else {
+        git_client
+            .opened_prs(&pr.branch)
+            .await?
+            .into_iter()
+            .find(|opened| opened.branch() == pr.branch)
+            .context("GitLab didn't create a merge request from the push options")?
+    };
     Ok(ReleasePr::new(&git_pr, pr.base_branch.clone()))
 }
 
@@ -338,7 +352,16 @@ async fn update_pr(
                 repository.original_branch()
             )
         })?;
-        force_push(opened_pr.branch(), &new_pr.title, repository)?;
+        let push_options = if git_client.can_edit_prs_with_api() {
+            Vec::new()
+        } else {
+            new_pr.gitlab_push_options()
+        };
+        force_push(opened_pr.branch(), &new_pr.title, repository, &push_options)?;
+    }
+    if !git_client.can_edit_prs_with_api() {
+        info!("updated pr {}", opened_pr.html_url);
+        return Ok(());
     }
     let pr_edit = {
         let mut pr_edit = PrEdit::new();
@@ -403,9 +426,14 @@ fn reset_branch(pr: &GitPr, commits_number: usize, repository: &Repo) -> anyhow:
     Ok(())
 }
 
-fn force_push(branch: &str, commit_message: &str, repository: &Repo) -> anyhow::Result<()> {
+fn force_push(
+    branch: &str,
+    commit_message: &str,
+    repository: &Repo,
+    push_options: &[String],
+) -> anyhow::Result<()> {
     add_changes_and_commit(repository, commit_message)?;
-    repository.force_push(branch)?;
+    repository.force_push_with_options(branch, push_options)?;
     Ok(())
 }
 
@@ -453,9 +481,10 @@ fn create_release_branch(
     repository: &Repo,
     release_branch: &str,
     commit_message: &str,
+    push_options: &[String],
 ) -> anyhow::Result<()> {
     add_changes_and_commit(repository, commit_message)?;
-    repository.push(release_branch)?;
+    repository.push_with_options(release_branch, push_options)?;
     Ok(())
 }
 

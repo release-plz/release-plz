@@ -50,6 +50,32 @@ pub struct Pr {
 }
 
 impl Pr {
+    /// Git push options that create or update the merge request of this PR on GitLab.
+    ///
+    /// Job tokens can't call the merge request API,
+    /// but a push with these options creates or updates the merge request.
+    #[must_use]
+    pub fn gitlab_push_options(&self) -> Vec<String> {
+        let mut options = vec![
+            "merge_request.create".to_string(),
+            format!("merge_request.target={}", self.base_branch),
+            format!("merge_request.title={}", self.title),
+            format!(
+                "merge_request.description={}",
+                self.body.replace("\r\n", "\n").replace('\n', "\\n")
+            ),
+        ];
+        if self.draft {
+            options.push("merge_request.draft".to_string());
+        }
+        options.extend(
+            self.labels
+                .iter()
+                .map(|label| format!("merge_request.label={label}")),
+        );
+        options
+    }
+
     pub fn new(
         default_branch: &str,
         packages_to_update: &PackagesUpdate,
@@ -212,5 +238,43 @@ mod tests {
         assert!(body.contains("## 🤖 New release"));
         assert!(body.contains("* `my-package`: 0.1.0 -> 0.1.1 (✓ API compatible changes)"));
         assert!(body.contains("- fixed a bug"));
+    }
+
+    fn test_pr() -> Pr {
+        Pr {
+            base_branch: "main".to_string(),
+            branch: "release-plz-2025".to_string(),
+            title: "chore: release v1.0.0".to_string(),
+            body: "first line\nsecond line".to_string(),
+            draft: false,
+            labels: vec!["release".to_string(), "bot".to_string()],
+        }
+    }
+
+    #[test]
+    fn gitlab_push_options_create_or_update_the_merge_request() {
+        assert_eq!(
+            test_pr().gitlab_push_options(),
+            [
+                "merge_request.create",
+                "merge_request.target=main",
+                "merge_request.title=chore: release v1.0.0",
+                "merge_request.description=first line\\nsecond line",
+                "merge_request.label=release",
+                "merge_request.label=bot",
+            ]
+        );
+    }
+
+    #[test]
+    fn gitlab_push_options_mark_draft_merge_requests() {
+        let pr = Pr {
+            draft: true,
+            ..test_pr()
+        };
+        assert!(
+            pr.gitlab_push_options()
+                .contains(&"merge_request.draft".to_string())
+        );
     }
 }

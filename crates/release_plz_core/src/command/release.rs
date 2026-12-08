@@ -1038,8 +1038,8 @@ async fn create_git_tag_and_release(
         let should_sign_tags = repo
             .git(&["config", "--default", "false", "--get", "tag.gpgSign"])
             .map(|s| s.trim() == "true")?;
-        // If tag signing is enabled, create the tag locally instead of using the API
-        if should_sign_tags {
+        // If tag signing is enabled, or the API can't create tags, create the tag locally.
+        if should_sign_tags || !context.git_client.can_create_tags_with_api() {
             repo.tag(release_info.git_tag, &message)?;
             repo.push(release_info.git_tag)?;
         } else {
@@ -1683,6 +1683,7 @@ mod tests {
             }),
             GitForge::Gitlab(GitLab {
                 remote: remote.clone(),
+                token_type: crate::git::gitlab_client::GitLabTokenType::default(),
             }),
         ] {
             for git_only in [false, true] {
@@ -1727,7 +1728,10 @@ mod tests {
             GitForge::Gitea(crate::git::gitea_client::Gitea {
                 remote: remote.clone(),
             }),
-            GitForge::Gitlab(crate::git::gitlab_client::GitLab { remote }),
+            GitForge::Gitlab(crate::git::gitlab_client::GitLab {
+                remote,
+                token_type: crate::git::gitlab_client::GitLabTokenType::default(),
+            }),
         ] {
             for config in [
                 ReleaseConfig::default(),
