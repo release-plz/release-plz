@@ -53,8 +53,8 @@ impl PackagesUpdate {
         self.updates
             .iter()
             .map(|(package, update)| {
-                // Use registry_version as previous_version when available
-                // (version already bumped case), otherwise use package.version
+                // Use registry_version as previous_version when available,
+                // otherwise use package.version
                 let previous_version = update.registry_version.as_ref().unwrap_or(&package.version);
                 if previous_version == &update.version {
                     format!("\n* `{}`: {}", package.name, update.version)
@@ -123,8 +123,8 @@ impl PackagesUpdate {
                     SemverCheck::Skipped => ("skipped", None),
                 };
 
-                // Use registry_version as previous_version when available
-                // (version already bumped case), otherwise use package.version
+                // Use registry_version as previous_version when available,
+                // otherwise use package.version
                 let previous_version = update
                     .registry_version
                     .as_ref()

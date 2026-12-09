@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     sync::{Mutex, Once},
     thread,
@@ -621,8 +622,8 @@ impl Updater<'_> {
         old_changelog: &OldChangelog,
     ) -> anyhow::Result<UpdateResult> {
         let repo_url = self.req.repo_url();
-        // Use registry_version as the previous version when available (version already
-        // bumped case), otherwise use package.version (normal case)
+        // Use registry_version as the previous version when available,
+        // otherwise use package.version (normal case)
         let previous_version = registry_version.as_ref().unwrap_or(&package.version);
         let changelog_repo = {
             let prev_tag = self
@@ -749,14 +750,8 @@ impl Updater<'_> {
             .transpose()?;
         // A workspace-only version bump may have no commits in this package's
         // paths. Recognize it before the walk so dependency updates preserve it.
-        if let Some((released_package, _)) = released
-            && package.version > released_package.package.version
-        {
-            info!(
-                "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
-                package.name, package.version, released_package.package.version
-            );
-            diff.set_version_unpublished(released_package.package.version.clone());
+        if let Some((released_package, _)) = released {
+            set_registry_version(package, &released_package.package.version, diff);
         }
         let paths = PackagePaths::new(package_path, package)?;
         let max_analyze_commits = released
@@ -944,6 +939,28 @@ impl Updater<'_> {
             }
         };
         Ok(next_version)
+    }
+}
+
+/// Record the `released_version` of `package` in `diff` if the local version is
+/// newer or only differs from it in build metadata.
+fn set_registry_version(package: &Package, released_version: &Version, diff: &mut Diff) {
+    // Build metadata doesn't make a version newer (e.g. `1.0.0+b` isn't a
+    // bump of `1.0.0+a`), so compare precedence instead of using `Ord`.
+    match package.version.cmp_precedence(released_version) {
+        Ordering::Greater => {
+            info!(
+                "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
+                package.name, package.version, released_version
+            );
+            diff.set_version_unpublished(released_version.clone());
+        }
+        // The released version with different build metadata: bump it, but keep
+        // the published version as the previous one for changelogs and summaries.
+        Ordering::Equal if package.version != *released_version => {
+            diff.registry_version = Some(released_version.clone());
+        }
+        Ordering::Equal | Ordering::Less => {}
     }
 }
 
