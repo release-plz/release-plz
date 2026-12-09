@@ -751,17 +751,7 @@ impl Updater<'_> {
         // A workspace-only version bump may have no commits in this package's
         // paths. Recognize it before the walk so dependency updates preserve it.
         if let Some((released_package, _)) = released {
-            if is_unpublished_version_bump(&package.version, &released_package.package.version) {
-                info!(
-                    "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
-                    package.name, package.version, released_package.package.version
-                );
-                diff.set_version_unpublished(released_package.package.version.clone());
-            } else {
-                // The local version is published, but keep the last published
-                // version so compare URLs start from it.
-                diff.set_registry_version(released_package.package.version.clone());
-            }
+            record_version_relation(package, released_package, diff);
         }
         let paths = PackagePaths::new(package_path, package)?;
         let max_analyze_commits = released
@@ -1275,6 +1265,23 @@ fn get_repo_path(
 /// (`+...`) alone is not a version bump.
 fn is_unpublished_version_bump(local: &Version, released: &Version) -> bool {
     local.cmp_precedence(released) == Ordering::Greater
+}
+
+/// Record how the local version relates to the last published one on the diff:
+/// either it is an unpublished precedence bump, or it is the same release
+/// differing at most in build metadata, in which case the last published
+/// version is kept for compare URLs.
+fn record_version_relation(package: &Package, released_package: &RegistryPackage, diff: &mut Diff) {
+    let released_version = &released_package.package.version;
+    if is_unpublished_version_bump(&package.version, released_version) {
+        info!(
+            "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
+            package.name, package.version, released_version
+        );
+        diff.set_version_unpublished(released_version.clone());
+    } else if package.version.cmp_precedence(released_version) == Ordering::Equal {
+        diff.set_registry_version(released_version.clone());
+    }
 }
 
 #[cfg(test)]
