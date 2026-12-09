@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     sync::{Mutex, Once},
     thread,
@@ -750,7 +751,7 @@ impl Updater<'_> {
         // A workspace-only version bump may have no commits in this package's
         // paths. Recognize it before the walk so dependency updates preserve it.
         if let Some((released_package, _)) = released
-            && package.version > released_package.package.version
+            && is_unpublished_version_bump(&package.version, &released_package.package.version)
         {
             info!(
                 "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
@@ -1265,9 +1266,32 @@ fn get_repo_path(
     Ok(result_path)
 }
 
+/// Whether the local version is a bump over the released one that hasn't been
+/// published yet. Compare by version precedence: a difference in build metadata
+/// (`+...`) alone is not a version bump.
+fn is_unpublished_version_bump(local: &Version, released: &Version) -> bool {
+    local.cmp_precedence(released) == Ordering::Greater
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_metadata_alone_is_not_a_version_bump() {
+        let released: Version = "0.2.0+sdk-1.4.363".parse().unwrap();
+        // Only the build metadata changed: not an unpublished bump.
+        let metadata_only: Version = "0.2.0+sdk-1.4.370".parse().unwrap();
+        // A real precedence bump that hasn't been published yet.
+        let bumped: Version = "0.2.1+sdk-1.4.370".parse().unwrap();
+        // A lower precedence, whatever the build metadata says.
+        let lower: Version = "0.1.9+zzz".parse().unwrap();
+
+        assert!(!is_unpublished_version_bump(&metadata_only, &released));
+        assert!(is_unpublished_version_bump(&bumped, &released));
+        assert!(!is_unpublished_version_bump(&lower, &released));
+        assert!(!is_unpublished_version_bump(&released, &released));
+    }
 
     #[test]
     fn contributors_are_unique_and_have_usernames() {
