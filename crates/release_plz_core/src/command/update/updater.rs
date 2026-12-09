@@ -750,14 +750,18 @@ impl Updater<'_> {
             .transpose()?;
         // A workspace-only version bump may have no commits in this package's
         // paths. Recognize it before the walk so dependency updates preserve it.
-        if let Some((released_package, _)) = released
-            && is_unpublished_version_bump(&package.version, &released_package.package.version)
-        {
-            info!(
-                "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
-                package.name, package.version, released_package.package.version
-            );
-            diff.set_version_unpublished(released_package.package.version.clone());
+        if let Some((released_package, _)) = released {
+            if is_unpublished_version_bump(&package.version, &released_package.package.version) {
+                info!(
+                    "{}: local version ({}) > registry version ({}). Only changelog will be updated.",
+                    package.name, package.version, released_package.package.version
+                );
+                diff.set_version_unpublished(released_package.package.version.clone());
+            } else {
+                // The local version is published, but keep the last published
+                // version so compare URLs start from it.
+                diff.set_registry_version(released_package.package.version.clone());
+            }
         }
         let paths = PackagePaths::new(package_path, package)?;
         let max_analyze_commits = released
@@ -1291,6 +1295,15 @@ mod tests {
         assert!(is_unpublished_version_bump(&bumped, &released));
         assert!(!is_unpublished_version_bump(&lower, &released));
         assert!(!is_unpublished_version_bump(&released, &released));
+    }
+
+    #[test]
+    fn registry_version_is_recorded_without_marking_unpublished() {
+        let registry_version: Version = "0.2.0+sdk-1.4.363".parse().unwrap();
+        let mut diff = Diff::new(true);
+        diff.set_registry_version(registry_version.clone());
+        assert!(diff.is_version_published);
+        assert_eq!(diff.registry_version, Some(registry_version));
     }
 
     #[test]

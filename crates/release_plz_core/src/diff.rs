@@ -101,6 +101,13 @@ impl Diff {
         self.registry_version = Some(registry_version);
     }
 
+    /// Record the last published version, used to generate correct version
+    /// transitions and compare URLs, without marking the local version as
+    /// unpublished.
+    pub fn set_registry_version(&mut self, registry_version: Version) {
+        self.registry_version = Some(registry_version);
+    }
+
     pub fn set_semver_check(&mut self, semver_check: SemverCheck) {
         self.semver_check = semver_check;
     }
