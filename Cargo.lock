@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "cargo_utils"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -4254,7 +4254,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "release-plz"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -4289,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "release_plz_core"
-version = "0.44.0"
+version = "0.44.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
