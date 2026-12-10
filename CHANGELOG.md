@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/release-plz/release-plz/compare/release-plz-v0.5.0...release-plz-v0.5.1) - 2026-12-10
+
+### Fixed
+
+- *(update)* bump versions that only differ from the registry in build metadata ([#3370](https://github.com/release-plz/release-plz/pull/3370))
+- *(cargo_utils)* report invalid version requirements instead of panicking ([#3362](https://github.com/release-plz/release-plz/pull/3362))
+- *(cargo_utils)* update wildcard requirements to pre-release versions ([#3361](https://github.com/release-plz/release-plz/pull/3361))
+
+### Other
+
+- *(cargo_utils)* simplify pre-release requirement upgrades ([#3360](https://github.com/release-plz/release-plz/pull/3360))
+
 ## [0.5.0](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.3...release-plz-v0.5.0) - 2026-12-03
 
 ### Added
