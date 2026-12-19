@@ -84,7 +84,9 @@ Create the PAT, choosing one of the two types:
   ![pat classic permissions](../assets/pat-classic.png)
 
 Save your token as a [repository secret](https://docs.github.com/en/actions/security-guides/encrypted-secrets)
-named `RELEASE_PLZ_TOKEN` and pass it to the release-plz action in each job:
+named `RELEASE_PLZ_TOKEN` and pass it to the release-plz action in each job.
+Keep your [registry authentication](./quickstart.md) separate. For crates.io trusted publishing,
+omit `CARGO_REGISTRY_TOKEN` entirely. Even an empty value disables trusted publishing.
 
 ```yaml
 steps:
@@ -100,7 +102,6 @@ steps:
     env:
       # highlight-next-line
       GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }} # <-- PAT secret name
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     with:
       ...
 ```
@@ -147,7 +148,8 @@ For other apps, [use a private key](#authenticate-with-a-private-key).
 Ask an organization owner or app manager to
 [create a workload federation policy](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app)
 for your repository. For the example below, trust only `push` events on `main` for
-`.github/workflows/release-plz.yml`.
+`.github/workflows/release-plz.yml`. Leave the environment claim out of the app policy
+so both jobs can authenticate.
 
 Grant both jobs `id-token: write` and use
 [actions/create-github-app-token](https://github.com/actions/create-github-app-token)
@@ -167,6 +169,11 @@ all workflows using it have switched to OIDC.
 This example also uses [crates.io trusted publishing](https://crates.io/docs/trusted-publishing).
 Require the `release-plz` environment in each crate's trusted publisher settings and use it
 only in the `release` job. Otherwise, the `release-pr` job could also obtain a publishing token.
+
+If crates.io already trusts this workflow without an environment, first deploy
+`environment: release-plz` on the existing release job and wait for older runs to finish.
+Replace each unrestricted publisher with one that requires this environment before granting
+`id-token: write` to the PR job.
 :::
 
 ```yaml
@@ -227,8 +234,9 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 ```
 
-If you use a [Cargo registry token](./quickstart.md) instead of trusted publishing,
-pass `CARGO_REGISTRY_TOKEN` to the release-plz action as in the quickstart.
+If you use a [Cargo registry token](./quickstart.md), pass it to the release-plz action
+as `CARGO_REGISTRY_TOKEN` for crates.io or `CARGO_REGISTRIES_<NAME>_TOKEN` for a named registry.
+For example, `my-registry` uses `CARGO_REGISTRIES_MY_REGISTRY_TOKEN`.
 Both jobs still need `id-token: write` for the GitHub App.
 
 If you [sign tags or run `git push`](./persist-credentials.md), move the `app-token`
