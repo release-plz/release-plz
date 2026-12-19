@@ -73,6 +73,7 @@ fn app_and_trusted_publishing_need_no_secrets() {
     let (stdout, workflow) = init_with_github_app("\ny\n\ny\n");
     assert!(stdout.contains("trunk"));
     assert!(stdout.contains("APP_CLIENT_ID"));
+    assert!(stdout.contains("First deploy `environment: release-plz` on the release job only"));
     assert!(stdout.contains("Require the `release-plz` environment"));
     assert!(!stdout.contains("create and approve pull requests"));
     assert!(!stdout.contains("Stored registry token"));

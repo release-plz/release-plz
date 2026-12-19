@@ -94,7 +94,10 @@ fn should_disable_persist_credentials() -> anyhow::Result<bool> {
 
 fn print_settings_urls(project: &Project, github_app_oidc: bool) -> anyhow::Result<()> {
     let environment = if github_app_oidc {
-        "Require the `release-plz` environment on crates.io so only the release job can publish."
+        "Already using trusted publishing without an environment? First deploy `environment: release-plz` on the release job only and wait for older runs to finish.
+- Switching from another required environment? Pause releases until the workflow and crates.io settings match.
+- Require the `release-plz` environment for every crate. Remove any unrestricted publisher for this workflow before deploying the generated workflow.
+- Keep the environment on the release job if you roll back."
     } else {
         "If you use an environment, edit the final workflow file."
     };
@@ -137,6 +140,7 @@ fn configure_github_app(repo_url: &str, branch: &str) -> anyhow::Result<()> {
         "👉 Set up a private GitHub App owned by the repository's organization.
 1. Install it on {repo_url} with read and write access to Contents and Pull requests.
 2. Create a workload federation policy for this repository. Trust only pushes to `{branch}` running `.github/workflows/release-plz.yml`.
+   Omit the environment claim so both jobs can authenticate.
 3. Save the app's client ID as the repository variable APP_CLIENT_ID at {repo_url}/settings/variables/actions.
 
 Learn more at https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app
