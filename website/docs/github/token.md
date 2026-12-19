@@ -1,53 +1,31 @@
 # GitHub token
 
-GitHub Actions using the default
-[`GITHUB_TOKEN`](https://docs.github.com/en/actions/security-guides/automatic-token-authentication)
-cannot trigger other
-[workflow](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows)
-runs, i.e. cannot start new GitHub Actions jobs.
+The [quickstart](./quickstart.md) uses the default `GITHUB_TOKEN` to open release PRs,
+push tags and create GitHub releases. GitHub
+[limits which workflows these events can trigger](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow).
 
-You can learn more in the GitHub
-[docs](https://docs.github.com/en/actions/using-workflows/triggering-a-workflow#triggering-a-workflow-from-a-workflow).
+To run other workflows automatically, use a [GitHub App](#use-a-github-app)
+or a [personal access token](#use-a-personal-access-token).
 
 :::tip
-To perform actions after release-plz runs without triggering further workflow runs,
-you can use GitHub Action [output](./output.md).
+To perform actions in the same workflow after release-plz runs, use the
+[outputs of the release-plz action](./output.md).
 :::
 
 ## Why you might need further workflow runs
 
-Release-plz doesn't need to trigger further workflow runs to
-open the release PR or release your packages.
-However, you might need release-plz to trigger further workflow runs in the following cases.
-
 ### CI checks
 
-Workflows acting as checks on pull requests opened by GitHub Actions
-with the default GitHub token won't run.
+When release-plz uses the default `GITHUB_TOKEN`:
 
-For example, you might have CI checks that run:
-
-- On a pull request:
-
-  ```yaml
-  on:
-    pull_request:
-  ```
-
-- On push:
-
-  ```yaml
-  on:
-    push:
-  ```
-
-If release-plz uses the default GitHub token, CI checks on the release PR
-(i.e. the PR opened by release-plz) won't run.
+- `pull_request` workflows for the `opened`, `synchronize` and `reopened` events
+  wait for [manual approval](#trigger-workflow-manually).
+- `push` workflows don't run when release-plz pushes to the release PR branch.
 
 ### Actions after release
 
-After `release-plz release` released the packages (typically after running on the `main` branch),
-you can further trigger workflows, in the following ways:
+For example, you might want to [attach binaries](../extra/releasing-binaries.md) to a
+GitHub release. The default `GITHUB_TOKEN` doesn't trigger workflows that run:
 
 - When a GitHub release is published:
 
@@ -64,12 +42,7 @@ you can further trigger workflows, in the following ways:
     push:
       tags:
         - "*"
-   ```
-
-This can be useful to announce automatically the release on socials
-or to attach files (such as [binaries](../extra/releasing-binaries.md)) to the GitHub release.
-
-If release-plz uses the default GitHub token, these workflows won't be triggered.
+  ```
 
 ## How to trigger further workflow runs
 
@@ -77,14 +50,13 @@ To trigger further workflow runs from release-plz, use one of the following meth
 
 ### Trigger workflow manually
 
-To run `on: pull_request` workflows you can manually close and reopen the release pull request.
+If you have write access to the repository, select **Approve workflows to run**
+on the release PR to start the pending `pull_request` workflows.
 
 ### Use a Personal Access Token
 
 Use a [Personal Access Token (PAT)](https://docs.github.com/en/github/authenticating-to-github/creating-a-personal-access-token)
 created on an account with write access to the repository.
-This is the standard method
-[recommended by GitHub](https://docs.github.com/en/actions/using-workflows/triggering-a-workflow#triggering-a-workflow-from-a-workflow).
 
 :::info
 The account that owns the PAT will be the author of the release pull
@@ -111,9 +83,10 @@ Create the PAT, choosing one of the two types:
   instructions, giving the PAT `repo` permissions:
   ![pat classic permissions](../assets/pat-classic.png)
 
-Once you generated your token, save it in the
-[secrets](https://docs.github.com/en/actions/security-guides/encrypted-secrets),
-and pass it to both the `actions/checkout` and `release-plz` steps:
+Save your token as a [repository secret](https://docs.github.com/en/actions/security-guides/encrypted-secrets)
+named `RELEASE_PLZ_TOKEN` and pass it to the release-plz action in each job.
+Keep your [registry authentication](./quickstart.md) separate. For crates.io trusted publishing,
+omit `CARGO_REGISTRY_TOKEN` entirely. Even an empty value disables trusted publishing.
 
 ```yaml
 steps:
@@ -129,7 +102,6 @@ steps:
     env:
       # highlight-next-line
       GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }} # <-- PAT secret name
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     with:
       ...
 ```
@@ -156,66 +128,131 @@ For more information, see [Persist credentials](./persist-credentials.md).
 
 ### Use a GitHub App
 
-Generate a GitHub token with a GitHub App.
-This is the approach used by the
-[release-plz](https://github.com/release-plz/release-plz/blob/main/.github/workflows/release-plz.yml)
-repo itself. With this approach, the GitHub App will be the author of the release pull request,
-e.g. `release-plz[bot]`.
+A GitHub App opens the release PR under its own bot account, e.g. `release-plz[bot]`.
+Each job generates a short-lived installation access token for the release-plz action.
 
-Here's how to use a GitHub App to generate a GitHub token:
+1. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app).
+   Disable the webhook and grant **Read and write** access to **Contents** and **Pull requests**.
+2. Install the app only on the repositories where you run release-plz.
+3. Save the app's **Client ID** as a
+   [repository variable](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#defining-configuration-variables-for-multiple-workflows)
+   named `APP_CLIENT_ID`. The numeric App ID won't work with OIDC.
 
-1. Create a minimal [GitHub App](https://docs.github.com/en/developers/apps/creating-a-github-app),
-   setting the following fields:
-   - Set `GitHub App name`.
-   - Set `Homepage URL` to anything you like, such as your GitHub profile page.
-   - Uncheck `Active` under `Webhook`. You do not need to enter a `Webhook URL`.
-   - Under `Repository permissions: Contents` select `Access: Read & write`.
-   - Under `Repository permissions: Pull requests` select `Access: Read & write`.
-   - If you use [protected tags](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/configuring-tag-protection-rules):
-     Under `Repository permissions: Administration` select `Access: Read & write`.
-   - (Optional) Under `Where can this GitHub App be installed?` select `Only on this account`.
-   - (Optional) Set the release-plz [logo](https://release-plz.dev/img/robot_head.jpeg).
+#### Authenticate with OpenID Connect (OIDC)
 
-2. Create a Private key from the App settings page and store it securely.
+We recommend [workload federation](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/workload-federation-in-github-apps)
+to avoid storing the app's private key. During the public preview, the app must be private
+(**Only on this account**) and owned by the same organization as the workflow repository.
+For other apps, [use a private key](#authenticate-with-a-private-key).
 
-3. Install the App on the repositories where you want to run release-plz.
+Ask an organization owner or app manager to
+[create a workload federation policy](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app)
+for your repository. For the example below, trust only `push` events on `main` for
+`.github/workflows/release-plz.yml`. Leave the environment claim out of the app policy
+so both jobs can authenticate.
 
-4. Store the GitHub App ID, and the private
-   key you created in step 2 in GitHub
-   [secrets](https://docs.github.com/en/actions/security-guides/encrypted-secrets).
-   E.g. `APP_ID`, `APP_PRIVATE_KEY`.
+Grant both jobs `id-token: write` and use
+[actions/create-github-app-token](https://github.com/actions/create-github-app-token)
+v3.5.0 or later without the `private-key` input. Only `release-pr` needs write access
+to pull requests.
 
-5. Use
-   [actions/create-github-app-token](https://github.com/actions/create-github-app-token)
-   to generate a token from the GitHub Action:
+The `permission-*` inputs limit the token issued by that step. A workflow that matches
+the policy can request all the app's permissions across every repository in the installation.
+Protect the trusted branch. The example uses tags for readability. In production, pin actions
+to reviewed commit SHAs.
 
-   ```yaml
-   steps:
-     - name: Checkout repository
-       uses: actions/checkout@v6
-       with:
-         fetch-depth: 0
-         persist-credentials: false
-     - name: Install Rust toolchain
-       uses: dtolnay/rust-toolchain@stable
-   # highlight-start
-     # Generating a GitHub token, so that PRs and tags created by
-     # the release-plz-action can trigger actions workflows.
-     - name: Generate GitHub token
-       uses: actions/create-github-app-token@v2
-       id: generate-token
-       with:
-         # GitHub App ID secret name
-         app-id: ${{ secrets.APP_ID }}
-         # GitHub App private key secret name
-         private-key: ${{ secrets.APP_PRIVATE_KEY }}
-   # highlight-end
-     - name: Run release-plz
-       uses: release-plz/action@v0.5
-       env:
-   # highlight-next-line
-         GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
-         CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-       with:
-         ...
-   ```
+If you're migrating from a private key, replace `app-id` with `client-id` and remove
+`private-key` from both steps. Delete the private key secret only after verifying that
+all workflows using it have switched to OIDC.
+
+:::caution
+This example also uses [crates.io trusted publishing](https://crates.io/docs/trusted-publishing).
+Require the `release-plz` environment in each crate's trusted publisher settings and use it
+only in the `release` job. Otherwise, the `release-pr` job could also obtain a publishing token.
+
+If crates.io already trusts this workflow without an environment, first deploy
+`environment: release-plz` on the existing release job and wait for older runs to finish.
+Replace each unrestricted publisher with one that requires this environment before granting
+`id-token: write` to the PR job.
+:::
+
+```yaml
+name: Release-plz
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  release-plz-release:
+    runs-on: ubuntu-latest
+    environment: release-plz
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - &checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &install-rust
+        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: read
+      - uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+  release-plz-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - *checkout
+      - *install-rust
+      - uses: actions/create-github-app-token@v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+```
+
+If you use a [Cargo registry token](./quickstart.md), pass it to the release-plz action
+as `CARGO_REGISTRY_TOKEN` for crates.io or `CARGO_REGISTRIES_<NAME>_TOKEN` for a named registry.
+For example, `my-registry` uses `CARGO_REGISTRIES_MY_REGISTRY_TOKEN`.
+Both jobs still need `id-token: write` for the GitHub App.
+
+If you [sign tags or run `git push`](./persist-credentials.md), move the `app-token`
+step before checkout in both jobs. Set `persist-credentials: true` and
+`token: ${{ steps.app-token.outputs.token }}` on the shared checkout step.
+
+#### Authenticate with a private key
+
+If your app can't use OIDC, skip the federation policy.
+[Generate a private key](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
+and store the PEM file contents as a repository secret named `APP_PRIVATE_KEY`.
+Add this input under `with` in both `actions/create-github-app-token` steps above:
+
+```yaml
+private-key: ${{ secrets.APP_PRIVATE_KEY }}
+```
+
+Remove `id-token: write` from both jobs unless you use crates.io trusted publishing,
+in which case only the `release` job needs it.
