@@ -147,7 +147,7 @@ the following sections:
   - [`semver_check`](#the-semver_check-field-package-section) — Run [cargo-semver-checks].
   - [`semver_check_features`](#the-semver_check_features-field-package-section) — Feature sets
     to check with [cargo-semver-checks].
-  - [`version_group`](#the-version_group-field) — Group of packages with the same version.
+  - [`version_group`](#the-version_group-field) — Align eligible packages to a shared version.
 - [`[changelog]`](#the-changelog-section) — Changelog configuration.
   - [`header`](#the-header-field) — Changelog header.
   - [`body`](#the-body-field) — Changelog body.
@@ -1016,19 +1016,20 @@ Overrides the [`workspace.semver_check_features`](#the-semver_check_features-fie
 
 #### The `version_group` field
 
-The name of a group of packages that needs to have the same version.
-If two or more packages share the same `version_group` then release-plz will
-assign the same version to them (the highest among the next versions of the packages).
+The name of a group of packages that share a version. For packages eligible
+for an update, release-plz uses the highest next version in the group. A package
+without changes contributes its current version to that calculation and can
+still be bumped to match the group. A package already at the selected version
+does not need a version bump.
 
 :::tip
 Think of this as having a `Cargo.toml` workspace version shared among subgroups of packages
 instead of the entire workspace.
 :::
 
-With the following configuration example, `release-plz update` and `release-plz release-pr`
-will set `aaa` and `bbb` to the same version
-(the highest of the next version of the `aaa` and `bbb` packages), while the other packages
-of the workspace are updated independently.
+In this example, `release-plz update` and `release-plz release-pr` calculate a
+shared version for `aaa` and `bbb`. Packages outside the group are not included
+in its version calculation.
 
 ```toml
 [[package]]
@@ -1040,17 +1041,17 @@ name = "bbb"
 version_group = "group1"
 ```
 
-:::note
-The version group is considered only when packages contain changes.
+With the default version bump rules and no dependency between the two packages:
 
-**Example**
+| `aaa` before | `bbb` before (unchanged) | Change in `aaa` | `aaa` after | `bbb` after |
+| --- | --- | --- | --- | --- |
+| `0.1.0` | `0.2.0` | Fix | `0.2.0` | `0.2.0` (no bump) |
+| `0.1.0` | `0.1.0` | Breaking change | `0.2.0` | `0.2.0` (bumped) |
 
-Package `aaa` (version `0.1.0`) adds a non breaking change while `bbb` (version `0.2.0`)
-wasn't updated since last release.
-In this case release-plz will only update `aaa` to `0.1.1` and `bbb` will remain `0.2.0`.
-However, if `bbb` depends on `aaa`, then `bbb` is updated too and the version is set to `0.2.1`
-for both packages.
-:::
+Group membership does not enable releases for packages excluded from processing
+by [`release`](#the-release-field-package-section). If you use
+[`release_commits`](#the-release_commits-field), a matching commit in any member
+makes the group eligible for the usual update checks.
 
 ### The `[changelog]` section
 
