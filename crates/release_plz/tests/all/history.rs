@@ -438,8 +438,8 @@ async fn partial_clone_extension_does_not_prevent_updates() {
     history.assert_release(&[&breaking, &sibling], "0.2.0");
 }
 
-/// libgit2 cannot read SHA-256 objects, so a change reverted on a merged
-/// branch cannot be checked and ancestry pruning applies, as it did before.
+/// Replay uses a SHA-1 object database, so it cannot check a change reverted
+/// on a merged branch in a SHA-256 repository. Ancestry pruning applies.
 #[tokio::test]
 async fn sha256_repositories_fall_back_to_ancestry_pruning() {
     let mut history = unpublished_history("").await;

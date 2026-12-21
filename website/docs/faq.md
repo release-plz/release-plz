@@ -97,6 +97,4 @@ This check isn't available in repositories using Git's
 Release-plz treats these commits as already released, so they don't appear in
 the changelog and don't affect the version bump.
 
-This check relies on libgit2, whose SHA-256 support is experimental in the version
-release-plz uses. We plan to support this check for SHA-256 repositories once
-stable support is available by default through our `git2` dependency.
+We plan to support this check for SHA-256 repositories.

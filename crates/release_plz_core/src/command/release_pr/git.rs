@@ -64,7 +64,8 @@ impl GitRepo {
             .tag_names(None)
             .context("get tags for repo")?
             .iter()
-            .filter_map(|x| x.ok().flatten().map(ToString::to_string))
+            .filter_map(Result::ok)
+            .map(str::to_owned)
             .collect();
         Ok(tags)
     }
