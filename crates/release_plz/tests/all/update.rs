@@ -1066,6 +1066,64 @@ fn release_commits_keeps_workspace_bump_for_dependency_updates() {
 }
 
 #[test]
+fn private_cascade_preserves_requirements_and_explicit_releases() {
+    // Both inherited and exact path versions must move without inventing releases.
+    let (temp, repo) = released_workspace(
+        &[
+            ("base", "version.workspace = true\npublish = false\n"),
+            ("sibling", "version.workspace = true\npublish = []\n"),
+            (
+                "internal",
+                "version = \"1.0.0\"\npublish = false\n[dependencies]\nbase = { path = \"../base\", version = \"=1.0.0\" }\n",
+            ),
+            (
+                "binary",
+                "version = \"1.0.0\"\npublish = false\n[dependencies]\nsibling = { path = \"../sibling\", version = \"=1.0.0\" }\n",
+            ),
+        ],
+        "\n[workspace.package]\nversion = \"1.0.0\"\n",
+        "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n[[package]]\nname = \"binary\"\ndependent_update = true\n",
+    );
+    change_package(&repo, "base", "feat: change base");
+    let output = release_plz_cmd(&temp.path().join("target"))
+        .current_dir(repo.directory())
+        .arg("update")
+        .env("CARGO_NET_OFFLINE", "true")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let summary = String::from_utf8(output).unwrap();
+    assert_locked_versions(
+        repo.directory(),
+        &[
+            ("base", "1.1.0"),
+            ("sibling", "1.1.0"),
+            ("internal", "1.0.0"),
+            ("binary", "1.0.1"),
+        ],
+    );
+    for (name, released) in [
+        ("base", true),
+        ("binary", true),
+        ("internal", false),
+        ("sibling", false),
+    ] {
+        assert_eq!(
+            repo.directory().join(name).join("CHANGELOG.md").exists(),
+            released,
+            "{name}: {summary}"
+        );
+        assert_eq!(
+            summary.contains(&format!("`{name}`:")),
+            released,
+            "{summary}"
+        );
+    }
+}
+
+#[test]
 fn dependency_updates_match_renamed_packages_among_unrelated_updates() {
     let (temp_dir, repo) = released_workspace(
         &[
@@ -1265,64 +1323,6 @@ fn shared_changelog_keeps_entry_matching_another_package_release() {
     let changelog = fs_err::read_to_string(repo.directory().join("CHANGELOG.md")).unwrap();
     for entry in ["update support", "update consumer", "release support"] {
         assert!(changelog.contains(entry), "{changelog}");
-    }
-}
-
-#[test]
-fn private_cascade_preserves_requirements_and_explicit_releases() {
-    // Both inherited and exact path versions must move without inventing releases.
-    let (temp, repo) = released_workspace(
-        &[
-            ("base", "version.workspace = true\npublish = false\n"),
-            ("sibling", "version.workspace = true\npublish = []\n"),
-            (
-                "internal",
-                "version = \"1.0.0\"\npublish = false\n[dependencies]\nbase = { path = \"../base\", version = \"=1.0.0\" }\n",
-            ),
-            (
-                "binary",
-                "version = \"1.0.0\"\npublish = false\n[dependencies]\nsibling = { path = \"../sibling\", version = \"=1.0.0\" }\n",
-            ),
-        ],
-        "\n[workspace.package]\nversion = \"1.0.0\"\n",
-        "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n[[package]]\nname = \"binary\"\ndependent_update = true\n",
-    );
-    change_package(&repo, "base", "feat: change base");
-    let output = release_plz_cmd(&temp.path().join("target"))
-        .current_dir(repo.directory())
-        .arg("update")
-        .env("CARGO_NET_OFFLINE", "true")
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let summary = String::from_utf8(output).unwrap();
-    assert_locked_versions(
-        repo.directory(),
-        &[
-            ("base", "1.1.0"),
-            ("sibling", "1.1.0"),
-            ("internal", "1.0.0"),
-            ("binary", "1.0.1"),
-        ],
-    );
-    for (name, released) in [
-        ("base", true),
-        ("binary", true),
-        ("internal", false),
-        ("sibling", false),
-    ] {
-        assert_eq!(
-            repo.directory().join(name).join("CHANGELOG.md").exists(),
-            released,
-            "{name}: {summary}"
-        );
-        assert_eq!(
-            summary.contains(&format!("`{name}`:")),
-            released,
-            "{summary}"
-        );
     }
 }
 
