@@ -47,6 +47,7 @@
         "git_release_body": null,
         "git_release_draft": null,
         "git_release_enable": null,
+        "git_release_generate_notes": null,
         "git_release_latest": null,
         "git_release_name": null,
         "git_release_type": null,
@@ -68,7 +69,8 @@
         "release_always": null,
         "release_commits": null,
         "repo_url": null,
-        "semver_check": null
+        "semver_check": null,
+        "semver_check_features": null
       }
     }
   },
@@ -177,6 +179,13 @@
             "null"
           ]
         },
+        "continue": {
+          "description": "Whether to continue applying subsequent parsers after this one matches.\nDefaults to `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "default_scope": {
           "description": "Default scope of the commit.",
           "type": [
@@ -186,6 +195,13 @@
         },
         "field": {
           "description": "Field name of the commit to match the regex against.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "footer": {
+          "description": "Regex for matching the commit footer.",
           "type": [
             "string",
             "null"
@@ -308,7 +324,7 @@
         },
         "dependent_update": {
           "title": "Dependent Update",
-          "description": "Whether to bump this package when one of its workspace dependencies changes.\n\n- `true`: always cascade-bump (the legacy behaviour for all packages).\n- `false`: never cascade-bump (opt out explicitly).\n- Unset (default): auto — cascade-bump iff the package is publishable\n  (i.e. `publish` is not `false`/`[]` in Cargo.toml). `publish = false`\n  crates have no downstream consumers, so cascade bumps produce only\n  noise in the release PR and changelog.\n\nSee <https://github.com/release-plz/release-plz/issues/2799>.",
+          "description": "Include this package in the update plan for dependency or inherited\nversion changes alone. Defaults to true, including in git-only mode.",
           "type": [
             "boolean",
             "null"
@@ -349,6 +365,14 @@
         "git_release_enable": {
           "title": "Git Release Enable",
           "description": "Publish the GitHub/Gitea/GitLab release for the created git tag.\nEnabled by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "git_release_generate_notes": {
+          "title": "Git Release Generate Notes",
+          "description": "Generate release notes on GitHub. Defaults to `false`.\nGenerated notes are appended to the configured release body.",
           "type": [
             "boolean",
             "null"
@@ -411,7 +435,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` is set.",
           "type": [
             "boolean",
             "null"
@@ -427,7 +451,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` is set.",
           "type": [
             "array",
             "null"
@@ -459,6 +483,21 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets that cargo-semver-checks checks one by one, instead of the publish features.\nA set enables only its features. `default` enables the default features, if any.\nE.g. `[[], [\"default\"], [\"std\", \"serde\"]]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minItems": 1
         },
         "version_group": {
           "title": "Version group",
@@ -591,7 +630,7 @@
         },
         "dependent_update": {
           "title": "Dependent Update",
-          "description": "Whether to bump this package when one of its workspace dependencies changes.\n\n- `true`: always cascade-bump (the legacy behaviour for all packages).\n- `false`: never cascade-bump (opt out explicitly).\n- Unset (default): auto — cascade-bump iff the package is publishable\n  (i.e. `publish` is not `false`/`[]` in Cargo.toml). `publish = false`\n  crates have no downstream consumers, so cascade bumps produce only\n  noise in the release PR and changelog.\n\nSee <https://github.com/release-plz/release-plz/issues/2799>.",
+          "description": "Include this package in the update plan for dependency or inherited\nversion changes alone. Defaults to true, including in git-only mode.",
           "type": [
             "boolean",
             "null"
@@ -632,6 +671,14 @@
         "git_release_enable": {
           "title": "Git Release Enable",
           "description": "Publish the GitHub/Gitea/GitLab release for the created git tag.\nEnabled by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "git_release_generate_notes": {
+          "title": "Git Release Generate Notes",
+          "description": "Generate release notes on GitHub. Defaults to `false`.\nGenerated notes are appended to the configured release body.",
           "type": [
             "boolean",
             "null"
@@ -740,7 +787,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` is set.",
           "type": [
             "boolean",
             "null"
@@ -756,7 +803,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` is set.",
           "type": [
             "array",
             "null"
@@ -821,6 +868,21 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets that cargo-semver-checks checks one by one, instead of the publish features.\nA set enables only its features. `default` enables the default features, if any.\nE.g. `[[], [\"default\"], [\"std\", \"serde\"]]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minItems": 1
         }
       },
       "additionalProperties": false
