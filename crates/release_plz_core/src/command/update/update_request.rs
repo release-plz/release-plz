@@ -278,7 +278,6 @@ impl UpdateRequest {
     }
 
     /// Write a summary in addition to the configured package changelogs.
-    #[must_use]
     pub fn with_workspace_changelog(mut self, path: Utf8PathBuf) -> Self {
         self.workspace_changelog_path = Some(path);
         self
