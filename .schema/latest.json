@@ -46,6 +46,7 @@
         "git_release_body": null,
         "git_release_draft": null,
         "git_release_enable": null,
+        "git_release_generate_notes": null,
         "git_release_latest": null,
         "git_release_name": null,
         "git_release_type": null,
@@ -68,6 +69,7 @@
         "release_commits": null,
         "repo_url": null,
         "semver_check": null,
+        "semver_check_features": null,
         "workspace_changelog": null
       }
     }
@@ -177,6 +179,13 @@
             "null"
           ]
         },
+        "continue": {
+          "description": "Whether to continue applying subsequent parsers after this one matches.\nDefaults to `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "default_scope": {
           "description": "Default scope of the commit.",
           "type": [
@@ -186,6 +195,13 @@
         },
         "field": {
           "description": "Field name of the commit to match the regex against.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "footer": {
+          "description": "Regex for matching the commit footer.",
           "type": [
             "string",
             "null"
@@ -346,6 +362,14 @@
             "null"
           ]
         },
+        "git_release_generate_notes": {
+          "title": "Git Release Generate Notes",
+          "description": "Generate release notes on GitHub. Defaults to `false`.\nGenerated notes are appended to the configured release body.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "git_release_latest": {
           "title": "Git Release Latest",
           "description": "If true, will set the git release as latest.",
@@ -403,7 +427,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` is set.",
           "type": [
             "boolean",
             "null"
@@ -419,7 +443,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` is set.",
           "type": [
             "array",
             "null"
@@ -451,6 +475,21 @@
             "boolean",
             "null"
           ]
+        },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets that cargo-semver-checks checks one by one, instead of the publish features.\nA set enables only its features. `default` enables the default features, if any.\nE.g. `[[], [\"default\"], [\"std\", \"serde\"]]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minItems": 1
         },
         "version_group": {
           "title": "Version group",
@@ -621,6 +660,14 @@
             "null"
           ]
         },
+        "git_release_generate_notes": {
+          "title": "Git Release Generate Notes",
+          "description": "Generate release notes on GitHub. Defaults to `false`.\nGenerated notes are appended to the configured release body.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "git_release_latest": {
           "title": "Git Release Latest",
           "description": "If true, will set the git release as latest.",
@@ -724,7 +771,7 @@
         },
         "publish_all_features": {
           "title": "Publish All Features",
-          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.",
+          "description": "If `true`, add the `--all-features` flag to the `cargo publish` command.\ncargo-semver-checks then checks all features, unless `semver_check_features` is set.",
           "type": [
             "boolean",
             "null"
@@ -740,7 +787,7 @@
         },
         "publish_features": {
           "title": "Publish Features",
-          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.",
+          "description": "If `[\"a\", \"b\", \"c\"]`, add the `--features=a,b,c` flag to the `cargo publish` command.\ncargo-semver-checks then checks the default features plus `a`, `b` and `c`,\nunless `publish_all_features` is `true` or `semver_check_features` is set.",
           "type": [
             "array",
             "null"
@@ -806,9 +853,24 @@
             "null"
           ]
         },
+        "semver_check_features": {
+          "title": "Semver Check Features",
+          "description": "Feature sets that cargo-semver-checks checks one by one, instead of the publish features.\nA set enables only its features. `default` enables the default features, if any.\nE.g. `[[], [\"default\"], [\"std\", \"serde\"]]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minItems": 1
+        },
         "workspace_changelog": {
           "title": "Workspace Changelog",
-          "description": "Path to the aggregated workspace-wide changelog file, relative to the workspace root.\nWhen set, instead of writing per-crate CHANGELOG.md files, all package changes are\ncollected into a single file grouped by package name.\nExample: `workspace_changelog = \"CHANGELOG.md\"`",
+          "description": "Write an additional summary of new entries grouped by package.\nUse a separate path relative to the workspace root.\nExample: `workspace_changelog = \"CHANGELOG.md\"`",
           "type": [
             "string",
             "null"
