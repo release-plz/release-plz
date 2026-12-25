@@ -48,6 +48,49 @@
     no-repeat;
 }
 
+.footer--dark {
+  --ifm-footer-link-hover-color: var(--ifm-color-white);
+}
+
+.footer__link-item:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.footer__link-item--social::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-inline-end: 0.5rem;
+  background-color: currentColor;
+  mask: var(--social-icon) center / contain no-repeat;
+}
+
+@media (forced-colors: active) {
+  .footer__link-item--social::before {
+    background-color: LinkText;
+  }
+}
+
+/* Bluesky and Mastodon icons from https://simpleicons.org/ */
+.footer__link-item--bluesky {
+  --social-icon: url("./icons/bluesky.svg");
+}
+
+.footer__link-item--linkedin {
+  --social-icon: url("./icons/linkedin.svg");
+}
+
+.footer__link-item--x {
+  --social-icon: url("./icons/x.svg");
+}
+
+.footer__link-item--mastodon {
+  --social-icon: url("./icons/mastodon.svg");
+}
+
 .indexCtasGitHubButtonWrapper {
   display: flex;
 }
