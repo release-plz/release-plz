@@ -57,12 +57,6 @@ async fn member_history(write_extra: impl FnOnce(&Utf8Path)) -> TestContext {
     )
     .unwrap();
     write_extra(context.repo.directory());
-    // Cargo lists a generated lockfile; keep its path resolvable in historical snapshots.
-    fs_err::copy(
-        context.repo.directory().join("Cargo.lock"),
-        context.package_path(PACKAGE).join("Cargo.lock"),
-    )
-    .unwrap();
     context.write_release_plz_toml(HISTORY_CONFIG);
     context
 }

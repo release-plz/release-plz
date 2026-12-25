@@ -509,6 +509,25 @@ async fn update_relocated_workspace_preserves_original_manifests() {
 }
 
 #[test]
+fn update_ignores_commits_that_only_touch_excluded_workspace_member_files() {
+    let (temp_dir, repo) = released_workspace(
+        &[("one", "version = \"1.0.0\"\nexclude = [\"notes.md\"]\n")],
+        "",
+        "[workspace]\nsemver_check = false\n",
+    );
+    change_package(&repo, "one", "fix: update library");
+    fs_err::write(repo.directory().join("one/notes.md"), "TODO").unwrap();
+    repo.add_all_and_commit("feat: add notes").unwrap();
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_locked_versions(repo.directory(), &[("one", "1.0.1")]);
+    let changelog = fs_err::read_to_string(repo.directory().join("one/CHANGELOG.md")).unwrap();
+    assert!(changelog.contains("update library"), "{changelog}");
+    assert!(!changelog.contains("add notes"), "{changelog}");
+}
+
+#[test]
 fn update_reuses_package_files_after_source_content_changes() {
     // The three historical snapshots differ only in Rust source contents. Cargo
     // is invoked once for the local history and once for the released source tree.
