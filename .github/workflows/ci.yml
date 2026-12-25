@@ -63,9 +63,7 @@ jobs:
       - name: Run tests
         run: cargo test --no-default-features --features all-static --workspace
       - name: Smoke-test benchmarks
-        run: |
-          cargo test --no-default-features --features all-static -p release-plz --bench update -- --test
-          cargo test -p next_version --bench next_version -- --test
+        run: cargo test --no-default-features --features all-static --workspace --bench '*' -- --test
 
   rustfmt:
     name: Rustfmt
