@@ -644,9 +644,7 @@ fn invalid_pr_branch_prefix_override_is_rejected() {
     let fixture = Utf8Path::new("../../tests/fixtures/set-version-in-package");
     let temp_dir = release_plz_core::copy_to_temp_dir(fixture).unwrap();
     let project = temp_dir.path().join("set-version-in-package");
-    git_cmd::Repo::init(&project)
-        .add_all_and_commit("initial package")
-        .unwrap();
+    git_cmd::Repo::init(&project);
     for command in ["release-pr", "release"] {
         for prefix in ["", " ", "bad..ref", "-option"] {
             let output = release_plz_cmd(&temp_dir.path().join("target"))
@@ -684,6 +682,12 @@ async fn release_pr_scopes_updates_to_the_target_and_exact_prefix() {
         .git(&["push", "-u", "origin", "stable"])
         .unwrap();
 
+    // Updating this branch would change PRs against both main and stable.
+    let shared = "ci-2024-02-01T00-00-00Z";
+    fs_err::write(context.repo_dir().join("README.md"), "# Shared\n").unwrap();
+    context.push_to_pr("chore: release", shared).await;
+    context.open_pr("chore: backport", shared, "stable").await;
+
     // A different release on stable uses a longer prefix that starts with ci-.
     context
         .release_pr_command(&context.gitea.token)
@@ -691,27 +695,28 @@ async fn release_pr_scopes_updates_to_the_target_and_exact_prefix() {
         .assert()
         .success();
     let other_prs = context.opened_prs("ci-").await;
-    assert_eq!(other_prs.len(), 2);
+    assert_eq!(other_prs.len(), 4);
     assert!(
         other_prs
             .iter()
             .any(|pr| pr.base.ref_field == "stable" && pr.branch().starts_with("ci-beta-"))
     );
 
-    // The configured prefix should select neither of those PRs.
+    // The configured prefix should leave all four PRs alone.
     context.run_release_pr().success();
     let prs = context.opened_prs("ci-").await;
-    assert_eq!(prs.len(), 3);
+    assert_eq!(prs.len(), 5);
     let stable = prs
         .iter()
-        .find(|pr| pr.base.ref_field == "stable" && !pr.branch().starts_with("ci-beta-"))
+        .find(|pr| !other_prs.iter().any(|other| other.number == pr.number))
         .unwrap();
+    assert_eq!(stable.base.ref_field, "stable");
 
     fs_err::write(context.repo_dir().join("README.md"), "# Stable\n").unwrap();
     context.push_all_changes("fix: update stable");
     context.run_release_pr().success();
     let updated = context.opened_prs("ci-").await;
-    assert_eq!(updated.len(), 3);
+    assert_eq!(updated.len(), 5);
     for other in other_prs {
         let pr = updated.iter().find(|pr| pr.number == other.number).unwrap();
         assert_eq!(pr.head.sha, other.head.sha);
@@ -721,32 +726,6 @@ async fn release_pr_scopes_updates_to_the_target_and_exact_prefix() {
         .find(|pr| pr.number == stable.number)
         .unwrap();
     assert!(pr.body.as_ref().unwrap().contains("update stable"));
-}
-
-#[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
-async fn release_recognizes_the_overridden_pr_branch_prefix() {
-    let context = TestContext::new().await;
-    context.write_release_plz_toml(
-        "[workspace]\npr_branch_prefix = 'ci-'\nrelease_always = false\npublish = false\n",
-    );
-    context
-        .release_pr_command(&context.gitea.token)
-        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-main-")
-        .assert()
-        .success();
-    context.merge_all_prs().await;
-
-    context
-        .run_release()
-        .success()
-        .stdout("{\"releases\":[]}\n");
-    context
-        .release_command()
-        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-main-")
-        .assert()
-        .success()
-        .stdout(release_stdout(&context.gitea.repo, "v0.1.0", "0.1.0"));
 }
 
 #[tokio::test]

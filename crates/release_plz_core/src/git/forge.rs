@@ -116,7 +116,7 @@ pub struct GitPr {
     pub number: u64,
     pub html_url: Url,
     pub head: Commit,
-    pub base: Commit,
+    pub base: PrBase,
     pub title: String,
     pub body: Option<String>,
     pub labels: Vec<Label>,
@@ -176,9 +176,8 @@ impl From<GitLabMr> for GitPr {
                 sha: value.sha,
                 repo: value.source_project_id.map(|id| PrRepo { id }),
             },
-            base: Commit {
+            base: PrBase {
                 ref_field: value.target_branch,
-                sha: String::new(),
                 repo: value.target_project_id.map(|id| PrRepo { id }),
             },
             title: value.title,
@@ -214,28 +213,11 @@ pub struct GitLabAuthor {
     pub username: String,
 }
 
-impl From<GitPr> for GitLabMr {
-    fn from(value: GitPr) -> Self {
-        let desc = value.body.unwrap_or_default();
-        let labels: Vec<String> = value.labels.into_iter().map(|l| l.name).collect();
-
-        Self {
-            author: GitLabAuthor {
-                id: value.user.id,
-                username: value.user.login,
-            },
-            iid: value.number,
-            web_url: value.html_url,
-            sha: value.head.sha,
-            source_branch: value.head.ref_field,
-            target_branch: value.base.ref_field,
-            source_project_id: value.head.repo.map(|repo| repo.id),
-            target_project_id: value.base.repo.map(|repo| repo.id),
-            title: value.title,
-            description: desc,
-            labels,
-        }
-    }
+#[derive(Deserialize, Clone, Debug)]
+pub struct PrBase {
+    #[serde(rename = "ref")]
+    pub ref_field: String,
+    pub repo: Option<PrRepo>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -830,9 +812,7 @@ impl GitClient {
         }
     }
 
-    /// Only works for GitHub.
-    /// From my tests, Gitea doesn't work yet,
-    /// but this implementation should be correct.
+    /// Find pull requests associated with a commit on the configured forge.
     pub async fn associated_prs(&self, commit: &str) -> anyhow::Result<Vec<GitPr>> {
         let url = match self.forge {
             ForgeType::Github => {

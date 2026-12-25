@@ -509,9 +509,11 @@ mod tests {
 
     use super::*;
     use crate::git::{
-        forge::{Author, Commit, GitForge, PrRepo},
+        forge::{Author, Commit, GitForge, PrBase, PrRepo},
         github_client::GitHub,
     };
+
+    const RELEASE_BRANCH: &str = "release-plz-2024-01-01T00-00-00Z";
 
     fn github_client(server: &MockServer) -> GitClient {
         let github = GitHub::new("owner".into(), "repo".into(), SecretString::from("token"))
@@ -561,9 +563,9 @@ mod tests {
             .mount(server)
             .await;
         let patch_ref = Mock::given(method("PATCH"))
-            .and(path(
-                "/repos/owner/repo/git/refs/heads/release-plz-2024-01-01T00-00-00Z",
-            ))
+            .and(path(format!(
+                "/repos/owner/repo/git/refs/heads/{RELEASE_BRANCH}"
+            )))
             .and(header("authorization", "Bearer token"))
             .and(body_json(json!({"sha": "new-release-sha", "force": true})));
         match patch_status {
@@ -575,9 +577,9 @@ mod tests {
         .mount(server)
         .await;
         Mock::given(method("DELETE"))
-            .and(path_regex(
-                r"^/repos/owner/repo/git/refs/heads/release-plz-2024-01-01T00-00-00Z-tmp-\d+$",
-            ))
+            .and(path_regex(format!(
+                r"^/repos/owner/repo/git/refs/heads/{RELEASE_BRANCH}-tmp-\d+$",
+            )))
             .and(header("authorization", "Bearer token"))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
@@ -604,9 +606,8 @@ mod tests {
                 sha: "old-release-sha".into(),
                 repo: Some(PrRepo { id: 1 }),
             },
-            base: Commit {
+            base: PrBase {
                 ref_field: base.into(),
-                sha: "base-sha".into(),
                 repo: Some(PrRepo { id: 1 }),
             },
             title: "chore: release v0.1.0".into(),
@@ -707,7 +708,7 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let opened_pr = opened_pr("release-plz-2024-01-01T00-00-00Z", repo.original_branch());
+        let opened_pr = opened_pr(RELEASE_BRANCH, repo.original_branch());
         let new_pr = new_pr(&repo);
         let updated = handle_opened_pr(
             &github_client(&server),
@@ -747,7 +748,7 @@ mod tests {
 
         let error = github_force_push(
             &github_client(&server),
-            "release-plz-2024-01-01T00-00-00Z",
+            RELEASE_BRANCH,
             "chore: release v0.2.0",
             &repo,
         )
@@ -756,7 +757,9 @@ mod tests {
         let error = format!("{error:#}");
         assert!(error.contains("failed to force push PR branch"), "{error}");
         assert!(
-            error.contains("failed to update ref heads/release-plz-2024-01-01T00-00-00Z with sha new-release-sha"),
+            error.contains(&format!(
+                "failed to update ref heads/{RELEASE_BRANCH} with sha new-release-sha"
+            )),
             "{error}"
         );
         server.verify().await;
@@ -777,7 +780,7 @@ mod tests {
 
         let error = github_force_push(
             &github_client(&server),
-            "release-plz-2024-01-01T00-00-00Z",
+            RELEASE_BRANCH,
             "chore: release v0.2.0",
             &repo,
         )

@@ -600,8 +600,9 @@ release-plz release
 The prefix must be nonempty and form a valid Git branch name with the timestamp.
 It cannot contain whitespace, `#` or `%`, or start with `-` or `+`. A trailing `/` is allowed.
 
-`release-pr` updates or closes only PRs in the same repository that target the current
-branch and use the exact prefix followed by the timestamp. It leaves manually named PRs,
+`release-pr` updates or closes only PRs in the same repository that target the upstream
+branch of the current checkout (or the local branch if it has no upstream) and use the
+exact prefix followed by the timestamp. It leaves manually named PRs,
 forks and branches shared by PRs targeting different branches alone.
 Use distinct prefixes for simultaneous runs to avoid creating the same branch in the same
 second. The prefix does not select a target branch or change how release-plz finds the
@@ -769,7 +770,7 @@ release = false
   Generated branches must match the exact [PR branch prefix](#the-pr_branch_prefix-field).
   A manually named branch starting with the prefix (for example `release-plz-fix-ci`)
   can also trigger a release. Reserve that prefix for releases.
-  The PR must come from the same repository and target the current branch.
+  The PR must come from the same repository and target the branch used by `release-pr`.
   On a detached HEAD, `release` cannot check the target branch.
   :::
   :::info
@@ -785,10 +786,8 @@ release_always = false
 ```
 
 :::info
-Supported on GitHub only.
-Gitea should work when they implement the
-`/repos/{owner}/{repo}/commits/{sha}/pull`
-API (maybe in Gitea 1.22?).
+On Gitea, this requires a server that supports looking up the merged PR for a commit
+via `/repos/{owner}/{repo}/commits/{sha}/pull`.
 :::
 
 #### The `release_commits` field

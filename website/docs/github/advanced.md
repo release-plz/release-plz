@@ -103,15 +103,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # List all opened PRs which head branch starts with "release-plz-"
-          release_pr=$(gh pr list --state='open' --json number,headRefName --jq '.[] | select(.headRefName | startswith("release-plz-")) | .number')
-          # Close the release PR if there is one
-          if [[ -n "$release_pr" ]]; then
-            echo "Closing old release PR $release_pr"
-            gh pr close $release_pr
-          else
-            echo "No open release PR"
-          fi
+          # Only close generated PRs for this branch and the default prefix.
+          gh pr list --state open --base "$GITHUB_REF_NAME" \
+            --json number,headRefName,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository == false)
+              | select(.headRefName | test("^release-plz-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z$"))
+              | .number' |
+          while read -r release_pr; do
+            gh pr close "$release_pr"
+          done
       - name: Run release-plz PR
         uses: release-plz/action@v0.5
         with:

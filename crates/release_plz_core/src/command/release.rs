@@ -806,7 +806,9 @@ async fn should_release(
             if input.release_always {
                 Ok(ShouldRelease::Yes)
             } else {
-                info!("skipping release: current commit is not from a release PR");
+                info!(
+                    "skipping release: no associated PR matches the release prefix, repository and target"
+                );
                 Ok(ShouldRelease::No)
             }
         }
@@ -1365,18 +1367,22 @@ mod tests {
         (temporary, repo, request)
     }
 
+    fn manual_release_pr(base: &str, commit: &str, repo_id: u64) -> serde_json::Value {
+        json!({
+            "number": 1,
+            "user": {"id": 1, "login": "release-plz"},
+            "html_url": "https://github.com/owner/repo/pull/1",
+            "head": {"ref": "release-plz-fix-ci", "sha": commit, "repo": {"id": repo_id}},
+            "base": {"ref": base, "repo": {"id": 1}},
+            "title": "chore: release",
+            "labels": [],
+        })
+    }
+
     async fn mock_release_pr(server: &MockServer, head: &str, pr_commit: Option<(&str, &str)>) {
         let prs = match pr_commit {
-            Some((base, commit)) => json!([{
-                "number": 1,
-                "user": {"id": 1, "login": "release-plz"},
-                "html_url": "https://github.com/owner/repo/pull/1",
-                "head": {"ref": "release-plz-fix-ci", "sha": commit, "repo": {"id": 1}},
-                "base": {"ref": base, "sha": head, "repo": {"id": 1}},
-                "title": "chore: release",
-                "labels": [],
-            }]),
-            None => json!([]),
+            Some((base, commit)) => vec![manual_release_pr(base, commit, 1)],
+            None => vec![],
         };
         Mock::given(method("GET"))
             .and(path(format!("/repos/owner/repo/commits/{head}/pulls")))
@@ -1560,6 +1566,29 @@ mod tests {
             };
             assert_eq!(body["body"], expected);
         }
+    }
+
+    #[tokio::test]
+    async fn release_ignores_forks_and_other_targets() {
+        let server = MockServer::start().await;
+        let (_temporary, repo, request) = release_fixture(&server);
+        let head = repo.current_commit_hash().unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/owner/repo/commits/{head}/pulls")))
+            .respond_with(ResponseTemplate::new(200).set_body_json([
+                manual_release_pr(repo.original_branch(), &head, 2),
+                manual_release_pr("another-target", &head, 1),
+            ]))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert!(
+            release(&request.with_release_always(false))
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
