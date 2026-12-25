@@ -3,21 +3,20 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use cargo_metadata::camino::Utf8Path;
 use chrono::NaiveDate;
-use clap::{
-    ValueEnum,
-    builder::{NonEmptyStringValueParser, PathBufValueParser},
-};
+use clap::builder::NonEmptyStringValueParser;
 use git_cliff_core::config::Config as GitCliffConfig;
 use release_plz_core::{
-    ChangelogRequest, GitForge, GitHub, GitLab, Gitea, RepoUrl, fs_utils::to_utf8_path,
-    update_request::UpdateRequest,
+    ChangelogRequest, ForgeType, RepoUrl, fs_utils::to_utf8_path, update_request::UpdateRequest,
 };
 use secrecy::SecretString;
 
 use crate::{changelog_config, config::Config};
 
 use super::{
-    config_path::ConfigPath, manifest_command::ManifestCommand, repo_command::RepoCommand,
+    config_path::ConfigPath,
+    git_forge::{GitForgeKind, git_forge},
+    manifest_command::ManifestCommand,
+    repo_command::RepoCommand,
 };
 
 /// Update your project locally, without opening a PR.
@@ -28,7 +27,7 @@ pub struct Update {
     /// Path to the Cargo.toml of the project you want to update.
     /// If not provided, release-plz will use the Cargo.toml of the current directory.
     /// Both Cargo workspaces and single packages are supported.
-    #[arg(long, value_parser = PathBufValueParser::new(), alias = "project-manifest")]
+    #[arg(long, alias = "project-manifest")]
     manifest_path: Option<PathBuf>,
 
     /// Path to the Cargo.toml contained in the released version of the project you want to update.
@@ -38,7 +37,7 @@ pub struct Update {
     /// your project is already available locally.
     /// For example, it could be the path to the project with a `git checkout` on its latest tag.
     /// The git history of this project should be behind the one of the project you want to update.
-    #[arg(long, value_parser = PathBufValueParser::new(), alias = "registry-project-manifest")]
+    #[arg(long, alias = "registry-project-manifest")]
     registry_manifest_path: Option<PathBuf>,
 
     /// Package to update. Use it when you want to update a single package rather than all the
@@ -79,13 +78,12 @@ pub struct Update {
     update_deps: bool,
 
     /// Path to the git-cliff configuration file.
-    /// If not provided, `dirs::config_dir()/git-cliff/cliff.toml` is used if present.
+    /// If not provided, git-cliff's user configuration file is used if present.
     #[arg(
         long,
         env = "GIT_CLIFF_CONFIG",
         value_name = "PATH",
-        conflicts_with("no_changelog"),
-        value_parser = PathBufValueParser::new()
+        conflicts_with("no_changelog")
     )]
     changelog_config: Option<PathBuf>,
 
@@ -109,22 +107,14 @@ pub struct Update {
     pub git_token: Option<String>,
 
     /// Kind of git host where your project is hosted.
-    #[arg(long, visible_alias = "backend", value_enum, default_value_t = GitForgeKind::Github)]
-    forge: GitForgeKind,
+    /// If not specified, release-plz infers it from the repository host. Specify it explicitly for
+    /// GitHub Enterprise Server, whose host can't be auto-detected.
+    #[arg(long, visible_alias = "backend", value_enum)]
+    forge: Option<GitForgeKind>,
     /// Maximum number of commits to analyze when the package hasn't been published yet.
     /// Default: 1000.
     #[arg(long)]
     max_analyze_commits: Option<u32>,
-}
-
-#[derive(ValueEnum, Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GitForgeKind {
-    #[value(name = "github")]
-    Github,
-    #[value(name = "gitea")]
-    Gitea,
-    #[value(name = "gitlab")]
-    Gitlab,
 }
 
 impl RepoCommand for Update {
@@ -140,22 +130,23 @@ impl ManifestCommand for Update {
 }
 
 impl Update {
-    pub fn git_forge(&self, repo: RepoUrl) -> anyhow::Result<Option<GitForge>> {
-        let Some(token) = self.git_token.clone() else {
-            return Ok(None);
-        };
-        let token = SecretString::from(token);
-        Ok(Some(match self.forge {
-            GitForgeKind::Github => {
-                anyhow::ensure!(
-                    repo.is_on_github(),
-                    "Can't create PR: the repository is not hosted in GitHub. Please select a different forge."
-                );
-                GitForge::Github(GitHub::new(repo.owner, repo.name, token))
-            }
-            GitForgeKind::Gitea => GitForge::Gitea(Gitea::new(repo, token)?),
-            GitForgeKind::Gitlab => GitForge::Gitlab(GitLab::new(repo, token)?),
-        }))
+    /// Forge type used to render changelog PR links.
+    ///
+    /// Prefers the explicit `--forge` flag. When it's not provided, it falls
+    /// back to host-based inference so that Gitea/GitLab users keep getting
+    /// `/pulls` links without passing `--forge` (matching the behavior before
+    /// explicit forge selection existed). GitHub Enterprise Server hosts can't
+    /// be detected from the host, so they need an explicit `--forge github`.
+    fn changelog_forge_type(&self, repo_url: Option<&RepoUrl>) -> ForgeType {
+        match self.forge {
+            Some(kind) => kind.into(),
+            // `is_on_github()` matches `github.com`-style hosts. Any other host
+            // is assumed to use the `/pulls` path (Gitea and GitLab both do).
+            None => match repo_url {
+                Some(url) if !url.is_on_github() => ForgeType::Gitea,
+                _ => ForgeType::Github,
+            },
+        }
     }
 
     fn dependencies_update(&self, config: &Config) -> bool {
@@ -194,6 +185,8 @@ impl Update {
                 e
             ),
         }
+        let forge_type = self.changelog_forge_type(update.repo_url());
+        update = update.with_forge_type(forge_type);
 
         if let Some(registry_manifest_path) = &self.registry_manifest_path {
             let registry_manifest_path = to_utf8_path(registry_manifest_path)?;
@@ -213,10 +206,9 @@ impl Update {
                         .context("cannot parse release_date to y-m-d format")
                 })
                 .transpose()?;
-            let pr_link = update.repo_url().map(|url| url.git_pr_link());
             let changelog_req = ChangelogRequest {
                 release_date,
-                changelog_config: Some(self.changelog_config(config, pr_link.as_deref())?),
+                changelog_config: Some(self.changelog_config(config)?),
             };
             update = update.with_changelog_req(changelog_req);
         }
@@ -230,44 +222,41 @@ impl Update {
             update = update.with_release_commits(release_commits)?;
         }
         if let Some(repo) = update.repo_url()
-            && let Some(git_client) = self.git_forge(repo.clone())?
+            && let Some(token) = self.git_token.clone()
         {
+            let git_client = git_forge(
+                repo.clone(),
+                SecretString::from(token),
+                self.forge,
+                "create PR",
+            )?;
             update = update.with_git_client(git_client);
         }
 
         Ok(update)
     }
 
-    fn changelog_config(
-        &self,
-        config: &Config,
-        pr_link: Option<&str>,
-    ) -> anyhow::Result<GitCliffConfig> {
-        let default_config_path = dirs::config_dir()
-            .context("cannot get config dir")?
-            .join("git-cliff")
-            .join(git_cliff_core::DEFAULT_CONFIG);
-
+    fn changelog_config(&self, config: &Config) -> anyhow::Result<GitCliffConfig> {
         let path = match self.user_changelog_config(config) {
             Some(provided_path) => {
                 if provided_path.exists() {
-                    provided_path
+                    Some(provided_path.to_path_buf())
                 } else {
-                    anyhow::bail!("cannot read {provided_path:?}")
+                    anyhow::bail!("cannot read \"{}\"", provided_path.display())
                 }
             }
-            None => &default_config_path,
+            None => GitCliffConfig::retrieve_user_config_path(),
         };
 
         // Parse the configuration file.
-        let changelog_config = if path.exists() {
+        let changelog_config = if let Some(path) = path {
             anyhow::ensure!(
                 config.changelog.is_default(),
                 "specifying the `[changelog]` configuration has no effect if `changelog_config` path is specified"
             );
-            GitCliffConfig::load(path).context("failed to parse git-cliff config file")?
+            GitCliffConfig::load(&path).context("failed to parse git-cliff config file")?
         } else {
-            changelog_config::to_git_cliff_config(config.changelog.clone(), pr_link)
+            changelog_config::to_git_cliff_config(config.changelog.clone())
                 .context("invalid `[changelog] config")?
         };
 
@@ -304,9 +293,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn input_generates_correct_release_request() {
-        let update_args = Update {
+    fn default_args() -> Update {
+        Update {
             manifest_path: None,
             registry_manifest_path: None,
             package: None,
@@ -318,10 +306,15 @@ mod tests {
             allow_dirty: false,
             repo_url: None,
             config: ConfigPath::default(),
-            forge: GitForgeKind::Github,
+            forge: None,
             git_token: None,
             max_analyze_commits: None,
-        };
+        }
+    }
+
+    #[test]
+    fn input_generates_correct_release_request() {
+        let update_args = default_args();
         let config = update_args.config.load().unwrap();
         let req = update_args
             .update_request(&config, fake_metadata())

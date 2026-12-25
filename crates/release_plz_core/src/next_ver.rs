@@ -1,6 +1,5 @@
-use crate::cargo::run_cargo;
 use crate::command::git::{GitRepo, GitWorkTree};
-use crate::registry_packages::{PackagesCollection, RegistryPackage};
+use crate::registry_packages::{PackagesCollection, RegistryPackage, ReleasedWorkspace};
 use crate::release_regex;
 use crate::tera::default_tag_name_template;
 use crate::tmp_repo::TempRepo;
@@ -22,10 +21,10 @@ use cargo_metadata::{
     camino::{Utf8Path, Utf8PathBuf},
     semver::Version,
 };
-use cargo_utils::get_manifest_metadata;
 use chrono::NaiveDate;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::path::PathBuf;
+use std::sync::Arc;
 use toml_edit::TableLike;
 use tracing::{debug, info, instrument, trace};
 
@@ -74,11 +73,6 @@ fn get_temp_worktree_and_repo(
     original_repo: &mut GitRepo,
     package_name: &str,
 ) -> anyhow::Result<(GitRepo, GitWorkTree)> {
-    // Clean up any existing worktree with this name
-    original_repo
-        .cleanup_worktree_if_exists(package_name)
-        .context("cleanup existing worktree")?;
-
     // make a worktree for the package
     let worktree = original_repo
         .temp_worktree(Some(package_name), package_name)
@@ -92,8 +86,38 @@ fn get_temp_worktree_and_repo(
     Ok((repo, worktree))
 }
 
-/// Process a single `git_only` package: find its release tag, checkout that commit,
-/// run `cargo package`, and return the package metadata.
+struct ReconstructedWorkspace {
+    /// Kept alive because the metadata paths point into the worktree, which is
+    /// cleaned up on drop.
+    _worktree: GitWorkTree,
+    released: Arc<ReleasedWorkspace>,
+}
+
+impl ReconstructedWorkspace {
+    fn new(worktree: GitWorkTree, commit: String) -> anyhow::Result<Self> {
+        let manifest = to_utf8_path(worktree.path())?.join("Cargo.toml");
+        // Cargo discovers configuration from its working directory, not --manifest-path.
+        let metadata = cargo_utils::cargo_metadata_command()
+            .current_dir(worktree.path())
+            .no_deps()
+            .manifest_path(&manifest)
+            .exec()
+            .context("get cargo metadata for worktree")?;
+        // Snapshot the committed lockfile before any other cargo command runs in the worktree.
+        let released = ReleasedWorkspace::new(metadata, commit)?;
+        Ok(Self {
+            _worktree: worktree,
+            released: Arc::new(released),
+        })
+    }
+
+    fn package(&self, package_name: &str) -> anyhow::Result<Package> {
+        cargo_utils::workspace_package(&self.released.metadata, package_name).cloned()
+    }
+}
+
+/// Process a single `git_only` package: find its release tag and commit, reconstruct
+/// the workspace if it hasn't already been reconstructed, and return the package metadata.
 ///
 /// Returns `None` if no release tag is found (package will be treated as initial release).
 #[instrument(skip_all, fields(package_name = %package.name))]
@@ -102,7 +126,8 @@ fn process_git_only_package(
     unreleased_project_repo: &mut GitRepo,
     input: &UpdateRequest,
     is_multi_package: bool,
-) -> anyhow::Result<Option<(RegistryPackage, GitWorkTree)>> {
+    reconstructed_workspaces: &mut BTreeMap<String, ReconstructedWorkspace>,
+) -> anyhow::Result<Option<RegistryPackage>> {
     // Get the release tag template, falling back to default based on project structure
     let template = input
         .get_package_tag_name(&package.name)
@@ -115,11 +140,7 @@ fn process_git_only_package(
         release_regex.to_string()
     );
 
-    // Get the temporary worktree and repo that we run cargo package in
-    let (mut repo, worktree) = get_temp_worktree_and_repo(unreleased_project_repo, &package.name)
-        .context("get worktree and repo for package")?;
-
-    let Some((release_tag, version)) = repo
+    let Some((release_tag, version)) = unreleased_project_repo
         .get_release_tag(&release_regex, &package.name)
         .context("get release tag")?
     else {
@@ -137,82 +158,43 @@ fn process_git_only_package(
     );
 
     // Get the commit associated with the release tag
-    let release_commit = repo
+    let release_commit = unreleased_project_repo
         .get_tag_commit(&release_tag)
         .context("get release tag commit")?;
 
-    // Checkout that commit in the worktree
-    repo.checkout_commit(&release_commit)
-        .context("checkout release commit for package")?;
+    let workspace = match reconstructed_workspaces.entry(release_commit.clone()) {
+        Entry::Occupied(entry) => {
+            debug!(
+                "Reusing workspace sources at commit {release_commit} for package {}",
+                package.name
+            );
+            entry.into_mut()
+        }
+        Entry::Vacant(entry) => {
+            let (mut repo, worktree) =
+                get_temp_worktree_and_repo(unreleased_project_repo, &package.name)
+                    .context("get worktree and repo for package")?;
 
-    // Run cargo package so we have our finalized package.
-    // In git_only mode we always package the whole workspace to make sure
-    // local path dependencies are materialized as local tarballs.
-    run_cargo_package(&worktree).context("run cargo package")?;
+            repo.checkout_commit(&release_commit)
+                .context("checkout release commit for package")?;
 
-    // Get the package metadata
-    let single_package = get_cargo_package(&worktree, &package.name).with_context(|| {
-        format!(
-            "get cargo package {} from worktree at {:?}",
-            package.name,
-            worktree.path()
-        )
-    })?;
+            // Keep the original manifests and path dependencies. Creating archives would
+            // require registry versions even for dependencies that will never be published.
+            debug!("Reconstructing workspace sources at commit {release_commit}");
+            entry.insert(ReconstructedWorkspace::new(
+                worktree,
+                release_commit.clone(),
+            )?)
+        }
+    };
 
-    let registry_package = RegistryPackage::new(single_package, Some(release_commit));
-    Ok(Some((registry_package, worktree)))
-}
+    // Metadata paths point into the cached worktree. Any error aborts collection and drops
+    // all reconstructed workspaces, so an unusable artifact cannot be reused.
+    let single_package = workspace.package(&package.name)?;
 
-/// Run cargo package within a worktree
-fn run_cargo_package(worktree: &GitWorkTree) -> anyhow::Result<()> {
-    let worktree_path = to_utf8_path(worktree.path())?;
-    let output = run_cargo(worktree_path, &["package", "--allow-dirty", "--workspace"])
-        .context("run cargo package in worktree")?;
-
-    if !output.status.success() {
-        anyhow::bail!("cargo package failed: {:?}", output.stderr);
-    }
-
-    Ok(())
-}
-
-fn get_cargo_package(worktree: &GitWorkTree, package_name: &str) -> anyhow::Result<Package> {
-    let worktree_path = to_utf8_path(worktree.path())?;
-    let manifest_path = worktree_path.join("Cargo.toml");
-
-    // Use current_dir so that CARGO_TARGET_DIR resolves correctly relative to worktree
-    let mut command = cargo_utils::cargo_metadata_command();
-    let rust_package = command
-        .current_dir(worktree_path.as_std_path())
-        .no_deps()
-        .manifest_path(&manifest_path)
-        .exec()
-        .context("get cargo metadata for worktree")?;
-
-    let package_details = rust_package
-        .packages
-        .iter()
-        .find(|x| x.name == package_name)
-        .with_context(|| format!("Failed to find package {package_name:?}"))?;
-
-    let package_path = rust_package.target_directory.join(format!(
-        "package/{}-{}",
-        package_details.name, package_details.version
-    ));
-    debug!("package for {package_name} is at {package_path}");
-
-    let single_package_manifest = package_path.join("Cargo.toml");
-    let single_package_meta = get_manifest_metadata(&single_package_manifest)
-        .context("get cargo metadata for package")?;
-
-    let single_package = single_package_meta
-        .workspace_packages()
-        .into_iter()
-        .find(|p| p.name == package_name)
-        .context("Couldn't find the package")?
-        .clone();
-
-    Ok(single_package)
+    let registry_package = RegistryPackage::new(single_package, Some(release_commit))
+        .with_released_workspace(Arc::clone(&workspace.released));
+    Ok(Some(registry_package))
 }
 
 /// Determine next version of packages.
@@ -241,7 +223,7 @@ pub async fn next_versions(input: &UpdateRequest) -> anyhow::Result<(PackagesUpd
         .iter()
         .partition(|p| input.should_use_git_only(&p.name));
 
-    let is_multi_package = local_project.publishable_packages().len() > 1;
+    let is_multi_package = local_project.contains_multiple_releasable_packages();
 
     // Process git_only packages (version determined from git tags).
     // Worktrees must be kept alive until we're done with the packages.
@@ -298,7 +280,10 @@ fn collect_git_only_packages(
     git_only_packages: Vec<&Package>,
     input: &UpdateRequest,
     is_multi_package: bool,
-) -> anyhow::Result<(BTreeMap<String, RegistryPackage>, Vec<GitWorkTree>)> {
+) -> anyhow::Result<(
+    BTreeMap<String, RegistryPackage>,
+    Vec<ReconstructedWorkspace>,
+)> {
     if git_only_packages.is_empty() {
         return Ok((BTreeMap::new(), Vec::new()));
     }
@@ -312,7 +297,9 @@ fn collect_git_only_packages(
     // NOTE: We need to prevent the worktrees from being dropped because their Drop
     // implementation cleans up the worktrees.
     // See the note on the custom worktree Drop impl for more details.
-    let mut worktrees = Vec::new();
+    // Packages released at the same commit share one reconstructed workspace: all other
+    // reconstruction inputs (repository, manifest, Cargo config) are fixed for this invocation.
+    let mut reconstructed_workspaces = BTreeMap::new();
 
     let mut unreleased_project_repo = GitRepo::open(
         input
@@ -322,18 +309,21 @@ fn collect_git_only_packages(
     .context("create unreleased repo for spinning worktrees")?;
 
     for package in git_only_packages {
-        if let Some((registry_package, worktree)) = process_git_only_package(
+        if let Some(registry_package) = process_git_only_package(
             package,
             &mut unreleased_project_repo,
             input,
             is_multi_package,
+            &mut reconstructed_workspaces,
         )? {
             all_packages.insert(registry_package.package.name.to_string(), registry_package);
-            worktrees.push(worktree);
         }
     }
 
-    Ok((all_packages, worktrees))
+    Ok((
+        all_packages,
+        reconstructed_workspaces.into_values().collect(),
+    ))
 }
 
 /// Fetch packages from the registry and return their metadata.
@@ -386,7 +376,9 @@ async fn collect_registry_packages(
                 package_name.to_string(),
                 RegistryPackage::new(
                     reg_pkg.package.clone(),
-                    reg_pkg.published_at_sha1().map(|s| s.to_string()),
+                    reg_pkg
+                        .published_at_sha1()
+                        .map(std::string::ToString::to_string),
                 ),
             );
         }
@@ -425,7 +417,8 @@ pub struct UpdateResult {
     pub semver_check: SemverCheck,
     pub new_changelog_entry: Option<String>,
     /// The last released/published version from the registry.
-    /// This is set when the local version was already bumped (higher than registry version).
+    /// This is set when the local version was already bumped (higher than registry version)
+    /// or only differs from it in build metadata.
     /// Used to generate correct version transitions in PR body (e.g., "0.1.0 -> 0.2.0")
     /// instead of just showing "0.2.0" when `previous_version == next_version`.
     pub registry_version: Option<Version>,
@@ -441,7 +434,7 @@ impl UpdateResult {
 }
 
 pub fn workspace_packages(metadata: &Metadata) -> anyhow::Result<Vec<Package>> {
-    cargo_utils::workspace_members(metadata).map(|members| members.collect())
+    cargo_utils::workspace_members(metadata).map(std::iter::Iterator::collect)
 }
 
 pub fn publishable_packages_from_manifest(
@@ -449,7 +442,7 @@ pub fn publishable_packages_from_manifest(
 ) -> anyhow::Result<Vec<Package>> {
     let metadata = cargo_utils::get_manifest_metadata(manifest.as_ref())?;
     cargo_utils::workspace_members(&metadata)
-        .map(|members| members.filter(|p| p.is_publishable()).collect())
+        .map(|members| members.filter(Publishable::is_publishable).collect())
 }
 
 pub trait Publishable {
@@ -474,6 +467,19 @@ impl Publishable for Package {
     }
 }
 
+/// Whether the package takes part in a release.
+pub(crate) fn takes_part_in_release(package: &Package, git_only: bool) -> bool {
+    package.is_publishable() || (git_only && !is_unpublished_example(package))
+}
+
+/// An example-only package that doesn't set `publish` is not a crate anyone depends on,
+/// so it never takes part in a release, not even in git-only mode.
+/// Setting `publish` explicitly opts the package in.
+fn is_unpublished_example(package: &Package) -> bool {
+    package.publish.is_none() && is_example_package(package)
+}
+
+/// Whether all the targets of the package are examples.
 fn is_example_package(package: &Package) -> bool {
     package
         .targets
@@ -512,4 +518,222 @@ fn canonicalized_path(dependency: &dyn TableLike, package_dir: &Utf8Path) -> Opt
         .get("path")
         .and_then(|i| i.as_str())
         .and_then(|relpath| dunce::canonicalize(package_dir.join(relpath)).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_utils::{package_manifest, write_package};
+    use fake_package::FakePackage;
+
+    #[test]
+    fn packages_taking_part_in_a_release() {
+        let lib = FakePackage::new("pkg").with_targets(&["lib"]);
+        let private_lib = lib.clone().unpublishable();
+        let example = FakePackage::new("pkg").with_targets(&["example"]);
+        let published_example = example.clone().with_publish(Some(vec!["my-reg".into()]));
+
+        // (name, package, released in registry mode, released in git-only mode)
+        for (name, package, registry, git_only) in [
+            ("lib", lib, true, true),
+            ("private lib", private_lib, false, true),
+            // Without `publish`, an example-only package is never a release candidate.
+            ("example", example, false, false),
+            // With `publish`, the user asked for it to be published (see the FAQ).
+            ("published example", published_example, true, true),
+        ] {
+            let package = cargo_metadata::Package::from(package);
+            assert_eq!(
+                super::takes_part_in_release(&package, false),
+                registry,
+                "{name} in registry mode"
+            );
+            assert_eq!(
+                super::takes_part_in_release(&package, true),
+                git_only,
+                "{name} in git-only mode"
+            );
+        }
+    }
+
+    #[test]
+    fn git_only_reconstruction_uses_historical_cargo_config() {
+        let root = crate::fs_utils::Utf8TempDir::new().unwrap();
+        let repo = git_cmd::Repo::init(root.path());
+        fs_err::create_dir(root.path().join(".cargo")).unwrap();
+        let manifest = root.path().join("Cargo.toml");
+        write_package(
+            root.path(),
+            "app",
+            "0.1.0",
+            "[dependencies]\ndep = { version = \"1\", registry = \"historical\" }\n",
+        );
+        let config = root.path().join(".cargo/config.toml");
+        fs_err::write(
+            &config,
+            "[registries.historical]\nindex = \"sparse+https://example.com/index/\"\n",
+        )
+        .unwrap();
+        repo.add_all_and_commit("initial release").unwrap();
+        repo.tag("v0.1.0", "initial release").unwrap();
+
+        // The current checkout no longer knows the registry used by the old release.
+        fs_err::write(&manifest, package_manifest("app", "0.1.0", "")).unwrap();
+        fs_err::remove_file(config).unwrap();
+        repo.add_all_and_commit("remove obsolete registry dependency")
+            .unwrap();
+        let metadata = cargo_utils::get_manifest_metadata(&manifest).unwrap();
+        let request = super::UpdateRequest::new(metadata.clone()).unwrap();
+        let (packages, _workspaces) =
+            super::collect_git_only_packages(metadata.workspace_packages(), &request, false)
+                .unwrap();
+        assert_eq!(packages["app"].package.dependencies[0].name, "dep");
+    }
+
+    #[test]
+    fn git_only_packages_share_released_workspace_metadata() {
+        // Create a two-package workspace with a known lockfile to snapshot at release time.
+        let root = crate::fs_utils::Utf8TempDir::new().unwrap();
+        let repo = git_cmd::Repo::init(root.path());
+        fs_err::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"one\", \"two\"]\nresolver = \"3\"\n",
+        )
+        .unwrap();
+        for name in ["one", "two"] {
+            write_package(&root.path().join(name), name, "0.1.0", "");
+        }
+        let lockfile = "version = 4\n\n[[package]]\nname = \"one\"\nversion = \"0.1.0\"\n\n\
+             [[package]]\nname = \"two\"\nversion = \"0.1.0\"\n";
+        fs_err::write(root.path().join("Cargo.lock"), lockfile).unwrap();
+        repo.add_all_and_commit("initial workspace").unwrap();
+        // Separate package tags point to the same commit, allowing workspace reuse.
+        for name in ["one", "two"] {
+            repo.tag(&format!("{name}-v0.1.0"), "initial release")
+                .unwrap();
+        }
+        let release_commit = repo.current_commit_hash().unwrap();
+
+        // Advance one package so reconstruction must read the release, not the current checkout.
+        let manifest = root.path().join("one/Cargo.toml");
+        let contents = fs_err::read_to_string(&manifest).unwrap();
+        fs_err::write(&manifest, contents.replace("0.1.0", "0.2.0")).unwrap();
+        repo.add_all_and_commit("update current version").unwrap();
+
+        // Keep the returned workspaces alive while inspecting paths in their worktrees.
+        let metadata = cargo_utils::get_manifest_metadata(&root.path().join("Cargo.toml")).unwrap();
+        let request = super::UpdateRequest::new(metadata.clone()).unwrap();
+        let (packages, workspaces) =
+            super::collect_git_only_packages(metadata.workspace_packages(), &request, true)
+                .unwrap();
+        // Both packages were released at the same commit, so one worktree serves both.
+        assert_eq!(workspaces.len(), 1);
+        let one = &packages["one"];
+        let two = &packages["two"];
+        // Package metadata reflects the tagged version and points to files that still exist.
+        assert_eq!(one.package.version.to_string(), "0.1.0");
+        assert!(one.package.manifest_path.is_file());
+        assert!(two.package.manifest_path.is_file());
+        // Both packages share the same metadata allocation for the released workspace.
+        let released = one.released_workspace().unwrap();
+        assert!(std::ptr::eq(released, two.released_workspace().unwrap()));
+        assert_eq!(released.commit, release_commit);
+        // The lockfile committed at the release is captured with the workspace.
+        assert!(released.lockfile().is_some());
+    }
+
+    #[test]
+    fn git_only_reconstructs_package_without_running_build_script() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = git_cmd::Repo::init(root.path());
+        fs_err::create_dir(root.path().join("src")).unwrap();
+        fs_err::write(
+            root.path().join("Cargo.toml"),
+            r#"[package]
+name = "non-verifiable"
+version = "0.1.0"
+edition = "2024"
+exclude = ["excluded.txt"]
+"#,
+        )
+        .unwrap();
+        fs_err::write(root.path().join("src/lib.rs"), "pub fn example() {}\n").unwrap();
+        fs_err::write(root.path().join("excluded.txt"), "not packaged").unwrap();
+        fs_err::write(
+            root.path().join("build.rs"),
+            r#"fn main() {
+    std::fs::write("generated.txt", "outside OUT_DIR").unwrap();
+}
+"#,
+        )
+        .unwrap();
+        repo.add_all_and_commit("initial package").unwrap();
+
+        let mut original = super::GitRepo::open(root.path()).unwrap();
+        let (_repo, worktree) =
+            super::get_temp_worktree_and_repo(&mut original, "non-verifiable").unwrap();
+        let workspace = super::ReconstructedWorkspace::new(worktree, "HEAD".into()).unwrap();
+        let package = workspace.package("non-verifiable").unwrap();
+        let package_dir = package.manifest_path.parent().unwrap();
+
+        assert_eq!(package.version.to_string(), "0.1.0");
+        // Normalize line endings to allow Git's Windows checkout conversion.
+        assert_eq!(
+            fs_err::read_to_string(package_dir.join("src/lib.rs"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "pub fn example() {}\n"
+        );
+        let files = crate::get_cargo_package_files(package_dir).unwrap();
+        assert!(!files.iter().any(|file| file == "excluded.txt"));
+        // The build script never ran.
+        assert!(!package_dir.join("generated.txt").exists());
+    }
+
+    #[test]
+    fn reconstruction_preserves_existing_package_named_worktree() {
+        // Create an initial commit so the worktrees have a branch target.
+        let root = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(root.path().join("repo")).unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let signature = git2::Signature::now("test", "test@example.com").unwrap();
+        let initial_commit = repo
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .unwrap();
+
+        // Simulate a user's worktree named after the package, with uncommitted work.
+        let existing_path = root.path().join("mylib");
+        let existing = repo.worktree("mylib", &existing_path, None).unwrap();
+        let uncommitted_file = existing_path.join("notes.txt");
+        fs_err::write(&uncommitted_file, "work in progress").unwrap();
+
+        // Reconstruction must create a separate worktree despite the name collision.
+        let mut original = super::GitRepo::open(repo.path()).unwrap();
+        let (temporary_repo, temporary) =
+            super::get_temp_worktree_and_repo(&mut original, "mylib").unwrap();
+        let temporary_path = temporary.path().to_path_buf();
+        assert_ne!(temporary_path, existing_path);
+        assert!(existing.validate().is_ok());
+
+        // Dropping the temporary worktree must clean up only its own resources.
+        drop(temporary_repo);
+        drop(temporary);
+
+        assert!(!temporary_path.exists());
+        assert_eq!(repo.worktrees().unwrap().len(), 1);
+
+        // The user's worktree, uncommitted file, and branch target must remain intact.
+        assert!(existing.validate().is_ok());
+        assert_eq!(
+            fs_err::read_to_string(&uncommitted_file).unwrap(),
+            "work in progress"
+        );
+        assert_eq!(
+            repo.find_branch("mylib", git2::BranchType::Local)
+                .unwrap()
+                .get()
+                .target(),
+            Some(initial_commit)
+        );
+    }
 }

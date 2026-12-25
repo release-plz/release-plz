@@ -4,7 +4,7 @@
 
 Release-plz publishes all packages, except:
 
-- packages with `publish = false` in the `Cargo.toml`.
+- packages with `publish = false` or `publish = []` in the `Cargo.toml`.
 - [examples](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#examples) that don't
   specify the [`publish`](https://doc.rust-lang.org/cargo/reference/manifest.html#the-publish-field)
   field in their `Cargo.toml` file. To publish them, set this field.
@@ -83,3 +83,20 @@ Release-plz uses the [next_version](https://crates.io/crates/next_version)
 crate to determine the next version.
 Please read the [documentation](https://docs.rs/next_version/latest/next_version/),
 and open an issue if it's not clear enough.
+
+## Does release-plz support repositories with the SHA-256 object format?
+
+Yes, with one limitation.
+
+When a commit is reverted on a branch and a later merge discards that revert
+(for example with `git merge -s ours`), release-plz checks whether the commit's
+changes are absent from the last release and still present at `HEAD`.
+
+This check isn't available in repositories using Git's
+[SHA-256 object format](https://git-scm.com/docs/hash-function-transition).
+Release-plz treats these commits as already released, so they don't appear in
+the changelog and don't affect the version bump.
+
+This check relies on libgit2, whose SHA-256 support is experimental in the version
+release-plz uses. We plan to support this check for SHA-256 repositories once
+stable support is available by default through our `git2` dependency.
