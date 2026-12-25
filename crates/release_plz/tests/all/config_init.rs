@@ -75,12 +75,13 @@ fn preserves_existing_config_without_shadowing_it() {
         let contents = "[workspace]\npr_draft = true\n";
         fs_err::write(&existing, contents).unwrap();
 
-        init_config(dir.path())
+        let result = init_config(dir.path())
             .arg("--manifest-path")
             .arg(project.join("Cargo.toml"))
             .assert()
             .success();
 
+        assert!(String::from_utf8_lossy(&result.get_output().stdout).contains(existing.as_str()));
         assert!(!dir.path().join("release-plz.toml").exists());
         assert_eq!(fs_err::read_to_string(existing).unwrap(), contents);
         if path != "release-plz.toml" {

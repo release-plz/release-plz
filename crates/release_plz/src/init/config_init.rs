@@ -26,7 +26,14 @@ pub(super) fn create_default_config(directory: &Utf8Path) -> anyhow::Result<()> 
     let config = BTreeMap::from([("workspace", Workspace::default())]);
     let contents = toml::to_string(&config).context("failed to serialize the default config")?;
     let path = directory.join(DEFAULT_CONFIG_PATHS[0]);
-    fs_err::File::create_new(&path)?.write_all(contents.as_bytes())?;
+    // Use normal file creation permissions so the config respects the user's umask.
+    let mut file = tempfile::Builder::new()
+        .make_in(directory, |temp_path| fs_err::File::create_new(temp_path))
+        .with_context(|| format!("failed to create a temporary file for {path}"))?;
+    file.write_all(contents.as_bytes())
+        .with_context(|| format!("failed to write the default config for {path}"))?;
+    file.persist_noclobber(&path)
+        .with_context(|| format!("failed to create the config file at {path}"))?;
     println!("Created default config file at {path}");
     Ok(())
 }

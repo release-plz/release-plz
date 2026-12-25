@@ -17,10 +17,14 @@ Optional settings omitted from the file keep their built-in defaults.
 With `--no-ci`, release-plz skips the GitHub prompts and doesn't require the GitHub CLI (`gh`).
 
 With `--manifest-path path/to/Cargo.toml`, release-plz creates the file next to that manifest.
-If any of the [supported configuration files](../config.md) already exists there,
-release-plz leaves it in place and skips file creation.
-When running other commands from another directory, pass `--config path/to/release-plz.toml`
-to use the file.
+If `init` finds a [supported configuration file](../config.md) there
+(`release-plz.toml`, `.release-plz.toml`, or `.config/release-plz.toml`),
+it leaves the file in place and skips file creation.
+
+When running other commands outside the manifest directory, pass the path printed by `init`
+to `--config`.
+For example, if `init` finds `path/to/.release-plz.toml`, use `--config path/to/.release-plz.toml`.
+If you change directories after running `init`, adjust the relative path or use an absolute path.
 
 By default, `init` checks the manifest for fields required by crates.io.
 Use `--no-toml-check` to skip this check.
