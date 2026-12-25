@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     process::{Command, Output},
     time::{Duration, Instant},
 };
@@ -48,6 +49,22 @@ struct Fixture {
 
 impl Fixture {
     fn new(packages: usize, commits: usize, dependency_chain: bool) -> Self {
+        // Git inherits these overrides even with `git -C`, so fixture setup or
+        // cleanup could modify the caller's repository.
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_CONFIG",
+        ] {
+            assert!(
+                std::env::var_os(variable).is_none(),
+                "unset {variable} before running the update benchmark"
+            );
+        }
+
         let directory = Utf8TempDir::new().unwrap();
         for name in ["current", "released"] {
             let root = directory.path().join(name);
@@ -65,9 +82,11 @@ impl Fixture {
                 );
                 if dependency_chain && index > 0 {
                     let previous = index - 1;
-                    manifest.push_str(&format!(
-                        "[dependencies]\npackage-{previous} = {{ path = \"../package-{previous}\", version = \"=1.0.0\" }}\n"
-                    ));
+                    writeln!(
+                        manifest,
+                        "[dependencies]\npackage-{previous} = {{ path = \"../package-{previous}\", version = \"=1.0.0\" }}"
+                    )
+                    .unwrap();
                 }
                 fs_err::write(package.join("Cargo.toml"), manifest).unwrap();
                 fs_err::write(package.join("src/lib.rs"), "// Initial release\n").unwrap();
@@ -83,6 +102,8 @@ impl Fixture {
         let current = directory.path().join("current");
         // Keep Git checkout from changing source bytes on machines using core.autocrlf.
         fs_err::write(current.join(".gitattributes"), "* -text\n").unwrap();
+        // Override global ignores so Git tracks Cargo.lock and cleans generated changelogs.
+        fs_err::write(current.join(".gitignore"), "!*\n").unwrap();
         fs_err::write(
             current.join("release-plz.toml"),
             "[workspace]\nsemver_check = false\n",
@@ -107,7 +128,7 @@ filter_unconventional = false
         let repo = Repo::init(&current);
         let mut source = String::from("// Initial release\n");
         for index in 0..commits {
-            source.push_str(&format!("// Fix {index}\n"));
+            writeln!(source, "// Fix {index}").unwrap();
             fs_err::write(current.join("packages/package-0/src/lib.rs"), &source).unwrap();
             repo.add_all_and_commit(&format!("fix: change {index}"))
                 .unwrap();
@@ -138,6 +159,17 @@ filter_unconventional = false
                 "--registry-manifest-path",
             ])
             .arg(self.directory.path().join("released/Cargo.toml"));
+
+        // git-cliff applies environment overrides after loading the fixture's cliff.toml.
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_ascii_uppercase()
+                .as_encoded_bytes()
+                .starts_with(b"GIT_CLIFF__")
+            {
+                command.env_remove(key);
+            }
+        }
 
         let start = Instant::now();
         let output = command.output().unwrap();

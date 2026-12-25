@@ -94,9 +94,10 @@ checks the resulting versions and changelogs. These are warm-cache benchmarks:
 the OS filesystem cache and the fixture's Cargo target directory are retained
 between iterations. The working repository is never modified by the benchmarks.
 
-The `next_version` suite measures fix, feature, and breaking-change histories of
-10, 100, and 1,000 commits. Input construction and correctness checks happen
-outside the timing loop.
+The `next_version` suite measures histories of 10, 100, and 1,000 commits.
+Each history starts with fixes and ends with a fix, a feature, or a breaking
+change so the version calculation scans every commit. Input construction and
+correctness checks happen outside the timing loop.
 
 The `manifest_updates` suite isolates updating one package version in workspaces
 of 10 and 100 independent packages. It includes scanning all manifests for local
