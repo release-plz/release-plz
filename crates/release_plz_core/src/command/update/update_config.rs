@@ -31,6 +31,18 @@ pub struct UpdateConfig {
     pub custom_major_increment_regex: Option<String>,
     /// Whether to use git tags instead of registry for determining package versions.
     pub git_only: Option<bool>,
+    /// Features passed to `cargo publish`. Unless this is empty, `publish_all_features` is
+    /// `true` or `semver_check_features` is set, cargo-semver-checks enables the default
+    /// features plus the features of the package (not of its dependencies) that these values
+    /// enable.
+    pub publish_features: Vec<String>,
+    /// If `true`, `cargo publish` enables all features, and so does cargo-semver-checks
+    /// unless `semver_check_features` is set.
+    pub publish_all_features: bool,
+    /// If set, cargo-semver-checks checks each of these feature sets instead of the publish
+    /// features. A set enables only its features. `default` enables the default features,
+    /// if any.
+    pub semver_check_features: Option<Vec<Vec<String>>>,
 }
 
 /// Package-specific config
@@ -74,6 +86,21 @@ impl PackageUpdateConfig {
     pub fn git_only(&self) -> Option<bool> {
         self.generic.git_only
     }
+
+    #[must_use]
+    pub fn publish_features(&self) -> &[String] {
+        &self.generic.publish_features
+    }
+
+    #[must_use]
+    pub fn publish_all_features(&self) -> bool {
+        self.generic.publish_all_features
+    }
+
+    #[must_use]
+    pub fn semver_check_features(&self) -> Option<&[Vec<String>]> {
+        self.generic.semver_check_features.as_deref()
+    }
 }
 
 impl Default for UpdateConfig {
@@ -89,6 +116,9 @@ impl Default for UpdateConfig {
             changelog_path: None,
             custom_minor_increment_regex: None,
             custom_major_increment_regex: None,
+            publish_features: vec![],
+            publish_all_features: false,
+            semver_check_features: None,
         }
     }
 }

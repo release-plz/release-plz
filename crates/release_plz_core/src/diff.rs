@@ -20,7 +20,8 @@ pub(crate) struct Diff {
     /// Semver incompatible changes.
     pub semver_check: SemverCheck,
     /// The last released/published version from the registry.
-    /// This is set when the local version is already bumped (higher than registry version).
+    /// This is set when the local version is already bumped (higher than registry version)
+    /// or only differs from it in build metadata.
     /// Used to generate correct version transitions in PR body (e.g., "0.1.0 -> 0.2.0")
     /// and correct compare URLs in changelogs.
     pub registry_version: Option<Version>,
@@ -75,8 +76,9 @@ impl Diff {
     }
 
     pub fn should_update_version(&self) -> bool {
-        // `is_version_published = true`` means the current local version equals the registry version
-        // (e.g., local is 0.1.0, registry is 0.1.0).
+        // `is_version_published = true` means the current local version has the same precedence as
+        // the registry version (e.g., local is 0.1.0, registry is 0.1.0, or they only differ in
+        // build metadata).
         // In this case, if there are new commits, we should bump the version to create a new release.
         //
         // If `is_version_published = false`, it means the local version is already bumped,
