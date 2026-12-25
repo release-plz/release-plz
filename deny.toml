@@ -87,8 +87,8 @@ ignore = [
     # (whizsid/wasmtimer-rs#32 replaces it with pin-project-lite).
     # Remove this exception once a fixed wasmtimer is released.
     { id = "RUSTSEC-2026-0441", reason = "Unmaintained-crate advisory; reqwest-retry only compiles wasmtimer for wasm32, which release-plz does not target." },
-    # libsqlite3-sys is only pulled in by cargo -> rusqlite. cargo 0.101.0 is the
-    # latest release and requires rusqlite ^0.40, which requires libsqlite3-sys
+    # libsqlite3-sys is only pulled in by cargo -> rusqlite. cargo 0.102.0
+    # requires rusqlite ^0.40, which requires libsqlite3-sys
     # ^0.38, so the patched libsqlite3-sys >=0.39.0 (rusqlite 0.41) cannot be
     # selected yet. Remove this exception once a cargo release supports
     # rusqlite 0.41.
@@ -103,11 +103,11 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "Unmaintained-crate advisory with no known vulnerability; chrono is required by git-cliff-core and tera 1.x." },
     { id = "RUSTSEC-2026-0555", reason = "Unmaintained-crate advisory with no known vulnerability; chrono-tz is required by tera 1.x via git-cliff-core." },
     { id = "RUSTSEC-2026-0559", reason = "Unmaintained-crate advisory with no known vulnerability; chrono-tz-build is a build dependency of chrono-tz." },
-    # cargo 0.101.0 requires git2 0.21 and libgit2-sys 0.18. The latter cannot
+    # cargo 0.102.0 requires git2 0.21 and libgit2-sys 0.18. The latter cannot
     # coexist with libgit2-sys 0.19 required by git2 0.22. Remove this exception
     # and the matching rule in clippy.toml once cargo and release-plz both
     # use git2 0.22 or later.
-    { id = "RUSTSEC-2026-0706", allow = ["release_plz_core", "cargo@0.101.0", "git2-curl@0.22.1"], reason = "None of these crates call DiffBinaryFile::data(). release-plz reads diff metadata via Diff::deltas()." },
+    { id = "RUSTSEC-2026-0706", allow = ["release_plz_core", "cargo@0.102.0", "git2-curl@0.22.1"], reason = "None of these crates call DiffBinaryFile::data(). release-plz reads diff metadata via Diff::deltas()." },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
