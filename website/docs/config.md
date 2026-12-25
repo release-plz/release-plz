@@ -1041,12 +1041,17 @@ name = "bbb"
 version_group = "group1"
 ```
 
-With the default version bump rules and no dependency between the two packages:
+The table assumes the default version bump rules. Each package declares its
+own version in `Cargo.toml`, and neither depends on the other.
 
 | `aaa` before | `bbb` before (unchanged) | Change in `aaa` | `aaa` after | `bbb` after |
 | --- | --- | --- | --- | --- |
 | `0.1.0` | `0.2.0` | Fix | `0.2.0` | `0.2.0` (no bump) |
 | `0.1.0` | `0.1.0` | Breaking change | `0.2.0` | `0.2.0` (bumped) |
+
+For a package with `version.workspace = true`, the next workspace version takes
+precedence over the group version. If only `aaa` inherits the workspace version
+`0.1.0` in the first row, the fix bumps `aaa` to `0.1.1` and `bbb` stays at `0.2.0`.
 
 Group membership does not enable releases for packages excluded from processing
 by [`release`](#the-release-field-package-section). If you use
