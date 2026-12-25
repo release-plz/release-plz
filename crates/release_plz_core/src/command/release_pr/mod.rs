@@ -706,6 +706,41 @@ mod tests {
         repo.is_clean().unwrap();
     }
 
+    async fn mock_existing_pr(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/pulls/42/commits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"sha": "old-release-sha", "author": {"id": 1, "login": "release-plz[bot]"}}
+            ])))
+            .expect(1)
+            .mount(server)
+            .await;
+        // The existing PR must be updated in place, not closed and reopened.
+        Mock::given(method("PATCH"))
+            .and(path("/repos/owner/repo/pulls/42"))
+            .and(body_partial_json(json!({"state": "closed"})))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/owner/repo/pulls"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(server)
+            .await;
+    }
+
+    async fn mock_pr_edit(server: &MockServer, response: ResponseTemplate) {
+        Mock::given(method("PATCH"))
+            .and(path("/repos/owner/repo/pulls/42"))
+            .and(body_json(json!({"title": "chore: release v0.2.0"})))
+            .respond_with(response)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
     async fn github_updates_existing_pr_without_git_remote_access() {
         test_logs::init();
@@ -719,35 +754,8 @@ mod tests {
 
         let server = MockServer::start().await;
         mock_github_push(&server, &base_sha, graphql_commit_created(), Some(200)).await;
-        Mock::given(method("GET"))
-            .and(path("/repos/owner/repo/pulls/42/commits"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"sha": "old-release-sha", "author": {"id": 1, "login": "release-plz[bot]"}}
-            ])))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("PATCH"))
-            .and(path("/repos/owner/repo/pulls/42"))
-            .and(body_partial_json(json!({"title": "chore: release v0.2.0"})))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        // The existing PR must be updated in place, not closed and reopened.
-        Mock::given(method("PATCH"))
-            .and(path("/repos/owner/repo/pulls/42"))
-            .and(body_partial_json(json!({"state": "closed"})))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/owner/repo/pulls"))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(0)
-            .mount(&server)
-            .await;
+        mock_existing_pr(&server).await;
+        mock_pr_edit(&server, ResponseTemplate::new(200)).await;
         // Extra labels on the PR should not cause the configured label to be added again.
         Mock::given(method("POST"))
             .and(path("/repos/owner/repo/issues/42/labels"))
@@ -787,17 +795,60 @@ mod tests {
         server.verify().await;
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Operation {
+        CreateBranch,
+        GraphqlCommit,
+        ForcePush,
+        EditPr,
+        AddLabels,
+    }
+
+    async fn mock_failed_update(
+        server: &MockServer,
+        base_sha: &str,
+        operation: Operation,
+        status: u16,
+        message: &str,
+    ) {
+        let failure = ResponseTemplate::new(status).set_body_json(json!({"message": message}));
+        match operation {
+            Operation::CreateBranch => {
+                Mock::given(method("POST"))
+                    .and(path("/repos/owner/repo/git/refs"))
+                    .and(body_partial_json(json!({"sha": base_sha})))
+                    .respond_with(failure)
+                    .expect(1)
+                    .mount(server)
+                    .await;
+            }
+            Operation::GraphqlCommit => {
+                mock_github_push(server, base_sha, failure, None).await;
+            }
+            Operation::ForcePush => {
+                mock_github_push(server, base_sha, graphql_commit_created(), Some(status)).await;
+            }
+            Operation::EditPr | Operation::AddLabels => {
+                mock_github_push(server, base_sha, graphql_commit_created(), Some(200)).await;
+                if operation == Operation::EditPr {
+                    mock_pr_edit(server, failure).await;
+                } else {
+                    mock_pr_edit(server, ResponseTemplate::new(200)).await;
+                    Mock::given(method("POST"))
+                        .and(path("/repos/owner/repo/issues/42/labels"))
+                        .and(body_json(json!({"labels": ["release"]})))
+                        .respond_with(failure)
+                        .expect(1)
+                        .mount(server)
+                        .await;
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn github_keeps_existing_pr_when_authorization_or_metadata_update_fails() {
         test_logs::init();
-        #[derive(PartialEq)]
-        enum Operation {
-            CreateBranch,
-            GraphqlCommit,
-            ForcePush,
-            EditPr,
-            AddLabels,
-        }
         for (status, operation) in [
             (401, Operation::CreateBranch),
             (403, Operation::CreateBranch),
@@ -815,84 +866,17 @@ mod tests {
             let base_sha = repo.current_commit_hash().unwrap();
             prepare_release_changes(&repo);
             let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/repos/owner/repo/pulls/42/commits"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                    {"sha": "old-release-sha", "author": {"id": 1, "login": "release-plz[bot]"}}
-                ])))
-                .expect(1)
-                .mount(&server)
-                .await;
             let message = if status == 422 {
                 "Validation Failed"
             } else {
                 "Resource not accessible by integration"
             };
-            let failure =
-                || ResponseTemplate::new(status).set_body_json(json!({"message": message}));
+            mock_existing_pr(&server).await;
+            mock_failed_update(&server, &base_sha, operation, status, message).await;
             let mut new_pr = new_pr(&repo);
-            if matches!(operation, Operation::EditPr | Operation::AddLabels) {
-                let response = if operation == Operation::EditPr {
-                    failure()
-                } else {
-                    ResponseTemplate::new(200)
-                };
-                Mock::given(method("PATCH"))
-                    .and(path("/repos/owner/repo/pulls/42"))
-                    .and(body_json(json!({"title": new_pr.title})))
-                    .respond_with(response)
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-            }
             if operation == Operation::AddLabels {
                 new_pr.labels = vec!["release".into()];
-                Mock::given(method("POST"))
-                    .and(path("/repos/owner/repo/issues/42/labels"))
-                    .and(body_json(json!({"labels": ["release"]})))
-                    .respond_with(failure())
-                    .expect(1)
-                    .mount(&server)
-                    .await;
             }
-            if operation == Operation::CreateBranch {
-                Mock::given(method("POST"))
-                    .and(path("/repos/owner/repo/git/refs"))
-                    .and(body_partial_json(json!({"sha": base_sha})))
-                    .respond_with(failure())
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-            } else if operation == Operation::GraphqlCommit {
-                mock_github_push(&server, &base_sha, failure(), None).await;
-            } else {
-                let patch_status = if operation == Operation::ForcePush {
-                    status
-                } else {
-                    200
-                };
-                mock_github_push(
-                    &server,
-                    &base_sha,
-                    graphql_commit_created(),
-                    Some(patch_status),
-                )
-                .await;
-            }
-            // None of these failures should close the PR or attempt a replacement.
-            Mock::given(method("PATCH"))
-                .and(path("/repos/owner/repo/pulls/42"))
-                .and(body_partial_json(json!({"state": "closed"})))
-                .respond_with(ResponseTemplate::new(200))
-                .expect(0)
-                .mount(&server)
-                .await;
-            Mock::given(method("POST"))
-                .and(path("/repos/owner/repo/pulls"))
-                .respond_with(ResponseTemplate::new(201))
-                .expect(0)
-                .mount(&server)
-                .await;
 
             let error = handle_opened_pr(
                 &github_client(&server),
