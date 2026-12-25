@@ -1008,20 +1008,29 @@ fn manifest_at_dependency_release(
         if new.package.version <= old.version {
             continue;
         }
+        let Some(requirement) =
+            cargo_utils::upgrade_requirement(&dep.req.to_string(), &new.package.version).ok()?
+        else {
+            continue;
+        };
+        // Check each declaration at this dependency's own tag. A later tag
+        // could include a manual edit that reinstated the expected requirement.
         let dependent =
             cargo_utils::workspace_package(&release.metadata, &released.package.name).ok()?;
-        // Only replay a rewrite already applied at this dependency's own
-        // tag. A later tag might include a manually tightened minimum.
-        let rewrite = |manifest: &mut LocalManifest, dependency: &Package| {
-            super::update_requirements(
-                manifest,
-                &new.package.version,
-                &dep.name,
-                &dependency.canonical_path()?,
-            )
-        };
-        let mut tagged = LocalManifest::try_new(&dependent.manifest_path).ok()?;
-        if !rewrite(&mut tagged, &new.package).ok()? && rewrite(&mut manifest, old).ok()? {
+        let mut expected = dep.clone();
+        expected.req = requirement.parse().ok()?;
+        expected.path = Some(new.package.package_path().ok()?.to_owned());
+        if !dependent.dependencies.contains(&expected) {
+            return None;
+        }
+        if super::update_requirements(
+            &mut manifest,
+            &new.package.version,
+            &dep.name,
+            &old.canonical_path().ok()?,
+        )
+        .ok()?
+        {
             tagged_manifests.insert(&dependent.manifest_path);
         }
     }

@@ -1141,35 +1141,51 @@ fn private_cascade_preserves_requirements_and_explicit_releases() {
 }
 
 #[test]
-fn private_cascade_preserves_manual_edits_in_a_dependency_release() {
-    let (temp, repo) = released_workspace(
-        &[
-            ("base", "version = \"1.0.0\"\n"),
-            ("other", "version = \"1.0.0\"\n"),
-            (
-                "internal",
-                "version = \"0.1.0\"\npublish = false\n[dependencies]\n\
-                 base = { path = \"../base\", version = \"=1.0.0\" }\n\
-                 other = { path = \"../other\", version = \"1.0.0\" }\n",
-            ),
-        ],
-        "",
-        "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n\
-         [[package]]\nname = \"other\"\nrelease = false\n",
-    );
-    // Only base was released. Raising the minimum for other in the same commit
-    // is a manual edit, even though it matches the local version.
-    for name in ["base", "other", "internal"] {
-        let path = repo.directory().join(name).join("Cargo.toml");
-        let manifest = fs_err::read_to_string(&path).unwrap();
-        fs_err::write(path, manifest.replace("1.0.0", "1.1.0")).unwrap();
-    }
-    generate_lockfile(repo.directory());
-    repo.add_all_and_commit("fix: require the new API").unwrap();
-    repo.tag_lightweight("base-v1.1.0").unwrap();
+fn private_cascade_checks_each_requirement_at_its_own_dependency_tag() {
+    // At base's release, both requirements look like automatic rewrites.
+    // The edit to other is only automatic if its own tag already shows it.
+    for (other_at_tag, expected) in [
+        (None, "0.1.1"),
+        (Some("1"), "0.1.1"),
+        (Some("1.1.0"), "0.1.0"),
+    ] {
+        let (temp, repo) = released_workspace(
+            &[
+                ("base", "version = \"1.0.0\"\n"),
+                ("other", "version = \"1.0.0\"\n"),
+                (
+                    "internal",
+                    "version = \"0.1.0\"\npublish = false\n[dependencies]\n\
+                     base = { path = \"../base\", version = \"=1.0.0\" }\n\
+                     other = { path = \"../other\", version = \"1.0.0\" }\n",
+                ),
+            ],
+            "",
+            "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n",
+        );
+        let bump = |name: &str| {
+            let path = repo.directory().join(name).join("Cargo.toml");
+            let manifest = fs_err::read_to_string(&path).unwrap();
+            fs_err::write(path, manifest.replace("1.0.0", "1.1.0")).unwrap();
+        };
+        let path = repo.directory().join("internal/Cargo.toml");
+        let initial = fs_err::read_to_string(&path).unwrap();
+        bump("other");
+        if let Some(req) = other_at_tag {
+            fs_err::write(&path, initial.replace("\"1.0.0\"", &format!("\"{req}\""))).unwrap();
+            generate_lockfile(repo.directory());
+            repo.add_all_and_commit("chore: release other").unwrap();
+            repo.tag_lightweight("other-v1.1.0").unwrap();
+        }
+        bump("base");
+        fs_err::write(path, initial.replace("1.0.0", "1.1.0")).unwrap();
+        generate_lockfile(repo.directory());
+        repo.add_all_and_commit("chore: release base").unwrap();
+        repo.tag_lightweight("base-v1.1.0").unwrap();
 
-    run_workspace_update(&temp, &repo, None);
-    assert_locked_versions(repo.directory(), &[("internal", "0.1.1")]);
+        run_workspace_update(&temp, &repo, None);
+        assert_locked_versions(repo.directory(), &[("internal", expected)]);
+    }
 }
 
 #[test]
