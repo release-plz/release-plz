@@ -418,7 +418,8 @@ Release-plz skips packages whose git tag already exists.
 If a package published to a cargo registry has the same tag name as a package
 that creates a git tag or release, release-plz might skip publishing it.
 To prevent this, `release-plz release` fails before publishing anything.
-To create a single tag for your workspace, see the [single git tag guide](./extra/single-tag.md).
+To create a single tag for your workspace, customize `git_tag_name` only for the package
+that creates the tag, as shown in the [single git tag guide](./extra/single-tag.md).
 
 #### The `git_release_generate_notes` field
 

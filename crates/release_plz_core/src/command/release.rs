@@ -250,11 +250,9 @@ impl ReleaseRequest {
         Ok(())
     }
 
-    /// Packages are skipped when their git tag already exists, so a shared tag created by
-    /// one package (directly or via a git release) skips the others, even in later runs.
-    /// Two packages can't share a tag if one of them is published to a registry and the other
-    /// one creates the tag. Other packages may share a tag
-    /// (e.g. git-only packages sharing the tag created by a published package).
+    /// Reject a registry package's tag if another package creates it directly or via a git release.
+    /// Creating the same tag twice can fail mid-release. Once the tag exists locally,
+    /// release-plz skips the package even on retries.
     fn validate_git_tag_names(&self, project: &Project) -> anyhow::Result<()> {
         let mut packages_by_tag: BTreeMap<String, Vec<&Package>> = BTreeMap::new();
         for package in self.releasable_packages(project) {

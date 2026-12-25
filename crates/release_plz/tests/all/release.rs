@@ -7,11 +7,15 @@ const TAG_COLLISION_ERROR: &str = "Packages `one` and `two` resolve to the same 
 #[tokio::test]
 #[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_rejects_duplicate_git_tags_before_publishing() {
-    let context = TestContext::new_workspace(&["one", "two"]).await;
+    let context = TestContext::new_workspace(&["first", "one", "two"]).await;
     context.write_release_plz_toml(
         r#"
 [workspace]
 git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "first"
+git_tag_name = "first-v{{ version }}"
 "#,
     );
 
@@ -19,14 +23,14 @@ git_tag_name = "v{{ version }}"
     assert!(error.contains(TAG_COLLISION_ERROR), "{error}");
 
     context.repo.git(&["fetch", "--tags"]).unwrap();
-    assert!(context.repo.get_all_tags().is_empty());
+    assert_eq!(context.repo.get_all_tags(), Vec::<String>::new());
     let dest_dir = Utf8TempDir::new().unwrap();
     let packages = context
-        .package_downloader(["one", "two"], dest_dir.path())
+        .package_downloader(["first", "one", "two"], dest_dir.path())
         .download()
         .await
         .unwrap();
-    assert!(packages.is_empty());
+    assert_eq!(packages, []);
 
     // A previous partial release must not turn the invalid configuration into a no-op.
     context.repo.tag("v0.1.0", "Partial release").unwrap();
@@ -113,7 +117,9 @@ git_tag_name = "v{{ version }}"
 
     context.run_release().success();
     context.repo.git(&["fetch", "--tags"]).unwrap();
-    assert_eq!(context.repo.get_all_tags(), ["v0.1.0", "v0.2.0"]);
+    let mut tags = context.repo.get_all_tags();
+    tags.sort_unstable();
+    assert_eq!(tags, ["v0.1.0", "v0.2.0"]);
 }
 
 #[tokio::test]
@@ -131,7 +137,7 @@ git_release_enable = false
 
     context.run_release().success();
     context.repo.git(&["fetch", "--tags"]).unwrap();
-    assert!(context.repo.get_all_tags().is_empty());
+    assert_eq!(context.repo.get_all_tags(), Vec::<String>::new());
     let dest_dir = Utf8TempDir::new().unwrap();
     let packages = context
         .package_downloader(["one", "two"], dest_dir.path())
@@ -166,11 +172,12 @@ git_release_enable = true
     assert_eq!(context.repo.get_all_tags(), ["v0.1.0"]);
     let dest_dir = Utf8TempDir::new().unwrap();
     let packages = context
-        .package_downloader(["one"], dest_dir.path())
+        .package_downloader(["one", "two"], dest_dir.path())
         .download()
         .await
         .unwrap();
-    assert_eq!(packages.len(), 1);
+    let names: Vec<_> = packages.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["one"]);
 
     // The shared tag already exists, so both packages are skipped.
     let outcome = context.run_release().success();
@@ -198,18 +205,7 @@ release = false
     );
 
     let outcome = context.run_release().success();
-    let expected_stdout = serde_json::json!({
-        "releases": [
-            {
-                "package_name": "one",
-                "prs": [],
-                "tag": "v0.1.0",
-                "version": "0.1.0",
-            }
-        ]
-    })
-    .to_string();
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_stdout("one", "v0.1.0", "0.1.0"));
 }
 
 #[tokio::test]
