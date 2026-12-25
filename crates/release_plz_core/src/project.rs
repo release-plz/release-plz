@@ -57,7 +57,7 @@ impl Project {
         debug!("manifest_dir: {manifest_dir:?}");
         let root = root_repo_path_from_manifest_dir(&manifest_dir)?;
         debug!("project_root: {root:?}");
-        let mut packages = workspace_packages_at(metadata, &manifest_dir)?;
+        let mut packages = workspace_packages(metadata)?;
         check_overrides_typos(&packages, overrides)?;
         let mut release_metadata = HashMap::new();
 
@@ -90,7 +90,11 @@ impl Project {
         // This also helps when a changelog contains changes from different packages
         // (i.e. the packages have the same changelog_path config).
         // In this case, the changes of one package come before the changes of its dependencies.
-        let ordered_packages = ordered_packages(&packages)?;
+        // Match path dependencies before relocating package manifests to a temporary copy.
+        let mut ordered_packages =
+            ordered_packages(&packages, &cargo_utils::workspace_manifest(metadata))?;
+        override_packages_path(&mut ordered_packages, metadata, &manifest_dir)
+            .context("failed to override packages path")?;
 
         Ok(Self {
             packages: ordered_packages,
@@ -237,9 +241,12 @@ See https://doc.rust-lang.org/cargo/reference/manifest.html",
     }
 }
 
-fn ordered_packages(packages: &[Package]) -> anyhow::Result<Vec<Package>> {
+fn ordered_packages(
+    packages: &[Package],
+    workspace_manifest: &Utf8Path,
+) -> anyhow::Result<Vec<Package>> {
     let packages_refs: Vec<&Package> = packages.iter().collect();
-    let ordered = release_order(&packages_refs)
+    let ordered = release_order(&packages_refs, workspace_manifest)
         .context("cannot determine release order")?
         .into_iter()
         .cloned()
