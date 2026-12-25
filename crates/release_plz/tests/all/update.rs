@@ -1276,22 +1276,27 @@ fn workspace_changelog_keeps_package_histories() {
             ("beta", "version = \"2.0.0\""),
             ("alpha", "version = \"1.0.0\""),
             ("hidden", "version = \"1.0.0\""),
+            ("prepared", "version = \"1.0.0\""),
         ],
         "",
         "[workspace]\nsemver_check = false\nworkspace_changelog = \"CHANGELOG.md\"\n[[package]]\nname = \"hidden\"\nchangelog_update = false\n",
     );
     let root = repo.directory().join("CHANGELOG.md");
     let alpha = repo.directory().join("alpha/CHANGELOG.md");
+    let intro = "# Changelog\n\nOverview\n\n## [Unreleased]\n\n### Planned\n\n- Pending work\n\n";
+    fs_err::write(&root, format!("{intro}## Previous\n\nOlder notes\n")).unwrap();
+    fs_err::write(&alpha, "# Changelog\n\n## [1.0.0]\n\nOld alpha entry\n").unwrap();
+    // The next version is already in this package's changelog.
     fs_err::write(
-        &root,
-        "# Changelog\n\nOverview\n\n## Previous\n\nOlder notes\n",
+        repo.directory().join("prepared/CHANGELOG.md"),
+        "# Changelog\n\n## [1.0.1]\n\nAlready recorded\n",
     )
     .unwrap();
-    fs_err::write(&alpha, "# Changelog\n\n## [1.0.0]\n\nOld alpha entry\n").unwrap();
     repo.add_all_and_commit("docs: keep history").unwrap();
     change_package(&repo, "beta", "fix: repair beta");
     change_package(&repo, "alpha", "feat: enhance alpha");
     change_package(&repo, "hidden", "fix: internal only");
+    change_package(&repo, "prepared", "fix: already recorded");
     workspace_update_command(&temp, &repo)
         .args(["--release-date", "2026-03-01"])
         .assert()
@@ -1306,17 +1311,124 @@ fn workspace_changelog_keeps_package_histories() {
     assert!(other.contains("repair beta") && !other.contains("enhance alpha"));
     let log = fs_err::read_to_string(root).unwrap();
     assert!(
-        log.starts_with("# Changelog\n\nOverview\n\n## 2026-03-01\n\n### alpha v1.1.0\n"),
+        log.starts_with(&format!("{intro}## 2026-03-01\n\n### alpha v1.1.0\n")),
         "{log}"
     );
     assert!(
         log.contains("### beta v2.0.1") && log.contains("#### Fixed"),
         "{log}"
     );
-    assert!(log.ends_with("## Previous\n\nOlder notes\n"));
+    assert!(
+        log.ends_with("\n\n---\n\n## Previous\n\nOlder notes\n"),
+        "{log}"
+    );
     assert_eq!(log.matches("enhance alpha").count(), 1);
     assert_eq!(log.matches("repair beta").count(), 1);
     assert!(!log.contains("Old alpha entry") && !log.contains("internal only"));
+    assert!(
+        !log.contains("prepared") && !log.contains("already recorded"),
+        "{log}"
+    );
+}
+
+#[test]
+fn workspace_changelog_prepends_releases_without_a_preamble() {
+    let (temp, repo) = released_workspace(
+        &[
+            ("one", "version = \"1.0.0\""),
+            ("two", "version = \"1.0.0\""),
+        ],
+        "",
+        r#"
+[workspace]
+git_only = true
+publish = false
+semver_check = false
+workspace_changelog = "NEWS.md"
+
+[changelog]
+body = """
+## `{{ package }}` - [{{ version }}]
+## Changes
+{% for commit in commits %}- {{ commit.message }}
+{% endfor %}
+"""
+"#,
+    );
+    let path = repo.directory().join("NEWS.md");
+    let previous = "## [1.0.0]\n\nOld notes\n";
+    fs_err::write(&path, previous).unwrap();
+    repo.add_all_and_commit("docs: record previous release")
+        .unwrap();
+    let update = |date: &str| {
+        release_plz_cmd(&temp.path().join("target"))
+            .current_dir(repo.directory())
+            .args(["update", "--release-date", date])
+            .env("CARGO_NET_OFFLINE", "true")
+            .assert()
+            .success();
+        fs_err::read_to_string(&path).unwrap()
+    };
+
+    change_package(&repo, "one", "fix: repair first");
+    let first = update("2026-03-01");
+    assert!(
+        first.starts_with(
+            "## v1.0.1 - 2026-03-01\n\n### one v1.0.1\n\n#### Changes\n- repair first"
+        ),
+        "{first}"
+    );
+    assert!(
+        first.ends_with(&format!("\n\n---\n\n{previous}")),
+        "{first}"
+    );
+    repo.add_all_and_commit("chore: release one").unwrap();
+    repo.tag_lightweight("one-v1.0.1").unwrap();
+
+    change_package(&repo, "two", "feat: enhance second");
+    let second = update("2026-03-02");
+    assert!(
+        second.starts_with("## v1.1.0 - 2026-03-02\n\n### two v1.1.0"),
+        "{second}"
+    );
+    assert!(second.ends_with(&format!("\n\n---\n\n{first}")), "{second}");
+    assert_eq!(second.matches("\n\n---\n\n").count(), 2, "{second}");
+}
+
+#[tokio::test]
+async fn workspace_changelog_handles_repeated_versions_in_a_shared_package_log() {
+    let (temp, repo) = released_workspace(
+        &[
+            ("one", "version = \"1.0.0\""),
+            ("two", "version = \"1.0.0\""),
+        ],
+        "",
+        "",
+    );
+    change_package(&repo, "one", "fix: repair first");
+    change_package(&repo, "two", "fix: repair second");
+    // Library clients can use the built-in template without a git-cliff config.
+    let request =
+        release_plz_core::update_request::UpdateRequest::new(locked_metadata(repo.directory()))
+            .unwrap()
+            .with_registry_manifest_path(&temp.path().join("registry/Cargo.toml"))
+            .unwrap()
+            .with_default_package_config(release_plz_core::UpdateConfig {
+                semver_check: false,
+                changelog_path: Some("CHANGELOG.md".into()),
+                ..Default::default()
+            })
+            .with_workspace_changelog("NEWS.md".into());
+    release_plz_core::update(&request).await.unwrap();
+    let log = fs_err::read_to_string(repo.directory().join("NEWS.md")).unwrap();
+    assert!(
+        log.contains("### one v1.0.1\n\n#### Fixed\n\n- repair first"),
+        "{log}"
+    );
+    assert!(
+        log.contains("### two v1.0.1\n\n#### Fixed\n\n- repair second"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -1336,6 +1448,7 @@ fn workspace_changelog_summarizes_shared_versions_once() {
     let path = repo.directory().join("NEWS.md");
     let log = fs_err::read_to_string(&path).unwrap();
     assert!(log.starts_with("# Changelog\n\n## v1.1.0 - "), "{log}");
+    assert!(!log.lines().any(|line| line == "---"), "{log}");
     assert!(log.contains("### one v1.1.0") && log.contains("### two v1.1.0"));
     repo.add_all_and_commit("chore: prepare release").unwrap();
     run_workspace_update(&temp, &repo, None);
@@ -1345,20 +1458,55 @@ fn workspace_changelog_summarizes_shared_versions_once() {
 #[test]
 fn workspace_changelog_rejects_a_package_path_before_writing() {
     // Even an unchanged member's history must not be replaced by the summary.
+    for path in ["./two/CHANGELOG.md", "two/changelog.md"] {
+        let (temp, repo) = released_workspace(
+            &[
+                ("one", "version = \"1.0.0\""),
+                ("two", "version = \"1.0.0\""),
+            ],
+            "",
+            &format!("[workspace]\nsemver_check = false\nworkspace_changelog = {path:?}\n"),
+        );
+        change_package(&repo, "one", "fix: update one");
+        let failure = workspace_update_command(&temp, &repo).assert().failure();
+        let error = String::from_utf8_lossy(&failure.get_output().stderr);
+        assert!(error.contains("workspace_changelog conflicts"), "{error}");
+        repo.is_clean().unwrap();
+    }
+}
+
+#[test]
+fn workspace_changelog_rejects_aliases_before_writing() {
     let (temp, repo) = released_workspace(
-        &[
-            ("one", "version = \"1.0.0\""),
-            ("two", "version = \"1.0.0\""),
-        ],
+        &[("one", "version = \"1.0.0\"")],
         "",
-        "[workspace]\nsemver_check = false\nworkspace_changelog = \"./two/CHANGELOG.md\"\n",
+        "[workspace]\nsemver_check = false\nworkspace_changelog = \"NEWS.md\"\n",
     );
+    let summary = repo.directory().join("NEWS.md");
+    let package = repo.directory().join("one/CHANGELOG.md");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("one/CHANGELOG.md", &summary).unwrap();
+        change_package(&repo, "one", "fix: first change");
+        let failure = workspace_update_command(&temp, &repo).assert().failure();
+        let error = String::from_utf8_lossy(&failure.get_output().stderr);
+        assert!(
+            error.contains("cannot resolve workspace_changelog"),
+            "{error}"
+        );
+        repo.is_clean().unwrap();
+        assert!(!package.exists());
+        fs_err::remove_file(&summary).unwrap();
+    }
+
+    fs_err::write(&package, "# Changelog\n").unwrap();
+    fs_err::hard_link(&package, &summary).unwrap();
     change_package(&repo, "one", "fix: update one");
+
     let failure = workspace_update_command(&temp, &repo).assert().failure();
     let error = String::from_utf8_lossy(&failure.get_output().stderr);
-    assert!(error.contains("workspace_changelog"), "{error}");
-    assert_locked_versions(repo.directory(), &[("one", "1.0.0"), ("two", "1.0.0")]);
-    assert!(!repo.directory().join("two/CHANGELOG.md").exists());
+    assert!(error.contains("workspace_changelog conflicts"), "{error}");
+    repo.is_clean().unwrap();
 }
 
 #[test]

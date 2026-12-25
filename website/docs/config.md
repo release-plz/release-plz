@@ -75,7 +75,7 @@ the following sections:
   - [`allow_dirty`](#the-allow_dirty-field) — Update dirty working directories.
   - [`changelog_config`](#the-changelog_config-field) — Path to the [git-cliff] configuration file.
   - [`changelog_path`](#the-changelog_path-field) — Changelog path.
-  - [`workspace_changelog`](#the-workspace_changelog-field) adds a workspace summary.
+  - [`workspace_changelog`](#the-workspace_changelog-field) — Additional workspace summary.
   - [`changelog_update`](#the-changelog_update-field) — Update changelog.
   - [`dependencies_update`](#the-dependencies_update-field) — Update all dependencies.
   - [`custom_major_increment_regex`](#the-custom_major_increment_regex-field)
@@ -254,12 +254,24 @@ workspace_changelog = "RELEASES.md"
 
 Choose a file inside the workspace, relative to the root manifest, in an
 existing directory. The path must be distinct from every package changelog.
+When creating files, release-plz also rejects paths that differ only in ASCII
+letter case to prevent collisions on case-insensitive filesystems.
 To share one file instead, use [`changelog_path`](#the-changelog_path-field).
+If the root manifest also defines a package, consider adding the summary
+file to that package's `exclude` list so changes to the summary alone
+don't trigger a release of the root package.
 
 The summary groups changes by package name and version. If all entries share
 a version, the heading includes it. Otherwise the heading shows only the
 release date. Packages with changelog updates disabled or no new notes do
 not contribute. The summary does not change the source of Git release notes.
+
+Release-plz inserts the newest release after any introduction and
+`## Unreleased` or `## [Unreleased]` section, keeping pending notes together.
+It separates successive releases with a Markdown horizontal rule (`---`).
+For custom changelog templates, the summary replaces a leading `##` release
+heading with the package name and version and nests `##` and `###` group
+headings under it.
 
 #### The `changelog_update` field
 

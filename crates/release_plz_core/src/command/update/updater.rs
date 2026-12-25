@@ -605,14 +605,18 @@ impl Updater<'_> {
             old_changelog,
         )?;
         if let Some(changelog) = &update_result.changelog {
-            // Library callers can use the built-in template without supplying
-            // a git-cliff config. Only take its latest notes if this file changed.
-            if self.req.workspace_changelog_path().is_some()
-                && self.req.changelog_req().changelog_config.is_none()
-                && old_changelog.current() != Some(changelog.as_str())
-            {
-                update_result.new_changelog_entry =
-                    changelog_parser::last_changes_from_str(changelog)?;
+            if self.req.workspace_changelog_path().is_some() {
+                if old_changelog.current() == Some(changelog.as_str()) {
+                    // Prepending can be a no-op even when the template rendered an entry.
+                    update_result.new_changelog_entry = None;
+                } else if self.req.changelog_req().changelog_config.is_none() {
+                    // The built-in template has no separately rendered entry. Take the
+                    // first match since a shared changelog can repeat the same version.
+                    let version = update_result.version.to_string();
+                    update_result.new_changelog_entry = parse_changelog::parse_iter(changelog)
+                        .find(|release| release.version == version)
+                        .map(|release| release.notes.to_owned());
+                }
             }
             old_changelog.update(changelog.clone());
         }

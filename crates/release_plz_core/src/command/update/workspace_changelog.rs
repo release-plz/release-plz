@@ -1,5 +1,5 @@
 use super::{PackagesUpdate, UpdateRequest};
-use crate::{changelog_parser, fs_utils};
+use crate::fs_utils;
 use anyhow::{Context, ensure};
 use cargo_metadata::{
     Package,
@@ -21,17 +21,14 @@ pub(super) fn prepare(
         let Some(entry) = update.new_changelog_entry.as_deref() else {
             continue;
         };
-        // Parse just this entry. The full file can start with an older release
-        // or with another package's notes when a path is shared.
-        let notes = if entry.trim_start().starts_with("## ") {
-            changelog_parser::last_changes_from_str(entry)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| entry.to_owned())
+        // The package heading replaces the entry's release title, even for custom templates.
+        let entry = entry.trim();
+        let notes = if entry.starts_with("## ") {
+            entry.split_once('\n').map_or("", |(_, notes)| notes.trim())
         } else {
-            entry.to_owned()
+            entry
         };
-        if !notes.trim().is_empty() {
+        if !notes.is_empty() {
             entries.push((&package.name, &update.version, notes));
         }
     }
@@ -43,18 +40,28 @@ pub(super) fn prepare(
         relative.is_relative(),
         "workspace_changelog must be relative to the workspace"
     );
-    let path = destination(&root.join(relative))?;
+    let path =
+        destination(&root.join(relative)).context("cannot resolve workspace_changelog path")?;
     ensure!(
         path.starts_with(fs_utils::canonicalize_utf8(root)?),
         "workspace_changelog must be inside the workspace"
     );
+    let path_exists = path.try_exists()?;
     for package in packages {
         let other = request.changelog_path(package);
         if other.parent().is_some_and(|dir| !dir.exists()) {
             continue;
         }
+        let other = destination(&other)?;
+        let conflict = if path_exists && other.try_exists()? {
+            same_file::is_same_file(&path, &other)?
+        } else {
+            // Before creation, names differing only in case may refer to the same file
+            // on a case-insensitive filesystem.
+            path.as_str().eq_ignore_ascii_case(other.as_str())
+        };
         ensure!(
-            path != destination(&other)?,
+            !conflict,
             "workspace_changelog conflicts with the changelog of {}",
             package.name
         );
@@ -64,13 +71,11 @@ pub(super) fn prepare(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.into()),
     };
-    let header = changelog_parser::parse_header(&existing);
-    let (intro, history) = existing.split_at(header.as_ref().map_or_else(
-        || existing.find("\n## ").unwrap_or(existing.len()),
-        String::len,
-    ));
-    let mut result = if intro.trim().is_empty() {
+    let (intro, history) = split_history(&existing);
+    let mut result = if existing.trim().is_empty() {
         String::from("# Changelog\n\n")
+    } else if intro.trim().is_empty() {
+        String::new()
     } else {
         format!("{}\n\n", intro.trim_end())
     };
@@ -89,21 +94,46 @@ pub(super) fn prepare(
     entries.sort_unstable_by_key(|(name, _, _)| *name);
     for (name, version, notes) in entries {
         writeln!(result, "### {name} v{version}\n")?;
-        for line in notes.trim().lines() {
-            if line.starts_with("### ") {
+        for line in notes.lines() {
+            if line.starts_with("## ") {
+                result.push_str("##");
+            } else if line.starts_with("### ") {
                 result.push('#');
             }
             writeln!(result, "{line}")?;
         }
         result.push('\n');
     }
-    result.push_str(history.trim_start());
+    if !history.is_empty() {
+        result.push_str("---\n\n");
+        result.push_str(history);
+    }
     Ok(Some((path, result)))
+}
+
+/// Keep the entire Unreleased section, including manual notes, above new releases.
+fn split_history(changelog: &str) -> (&str, &str) {
+    let mut offset = 0;
+    for line in changelog.split_inclusive('\n') {
+        if let Some(title) = line.strip_prefix("## ") {
+            let label = title
+                .trim()
+                .trim_start_matches('[')
+                .split([' ', '\t', ']'])
+                .next()
+                .unwrap_or_default();
+            if !label.eq_ignore_ascii_case("unreleased") {
+                break;
+            }
+        }
+        offset += line.len();
+    }
+    changelog.split_at(offset)
 }
 
 /// Resolve aliases even when the file is about to be created for the first time.
 fn destination(path: &Utf8Path) -> anyhow::Result<Utf8PathBuf> {
-    if path.try_exists()? {
+    if path.try_exists()? || path.is_symlink() {
         return fs_utils::canonicalize_utf8(path);
     }
     let name = path.file_name().context("missing changelog file name")?;
