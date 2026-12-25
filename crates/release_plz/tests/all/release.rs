@@ -134,7 +134,7 @@ async fn release_dry_run_checks_unpublished_workspace_dependencies() {
         .await
         .unwrap();
     assert!(packages.is_empty(), "a dry run must not upload packages");
-    assert!(all_tags(&context).is_empty());
+    assert_eq!(all_tags(&context), "");
     context.repo.is_clean().unwrap();
 
     break_compilation(&context, "dependent", "verification must still run");
