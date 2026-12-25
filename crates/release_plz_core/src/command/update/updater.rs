@@ -990,15 +990,20 @@ fn manifest_at_dependency_release(
     let previous = released.released_workspace()?;
     let mut manifest = LocalManifest::try_new(&released.package.manifest_path).ok()?;
     let mut tagged_manifests = HashSet::new();
-    for dep in released
+    // Replay only direct path dependencies. Metadata omits unused workspace
+    // templates and reports both missing versions and explicit wildcards as
+    // `*`, so let the writer decide which declarations change.
+    let dependencies = released
         .package
         .dependencies
         .iter()
         .filter(|dep| dep.path.is_some())
-    {
+        .map(|dep| dep.name.as_str())
+        .collect::<HashSet<_>>();
+    for name in dependencies {
         let (Ok(old), Some(new)) = (
-            cargo_utils::workspace_package(&previous.metadata, &dep.name),
-            registry_packages.get_registry_package(&dep.name),
+            cargo_utils::workspace_package(&previous.metadata, name),
+            registry_packages.get_registry_package(name),
         ) else {
             continue;
         };
@@ -1008,31 +1013,35 @@ fn manifest_at_dependency_release(
         if new.package.version <= old.version {
             continue;
         }
-        let Some(requirement) =
-            cargo_utils::upgrade_requirement(&dep.req.to_string(), &new.package.version).ok()?
-        else {
+        let changed = super::update_requirements(
+            &mut manifest,
+            &new.package.version,
+            name,
+            &old.canonical_path().ok()?,
+        )
+        .ok()?;
+        if changed.is_empty() {
             continue;
-        };
-        // Check each declaration at this dependency's own tag. A later tag
+        }
+        // Check each rewrite at its dependency's own tag. A later tag
         // could include a manual edit that reinstated the expected requirement.
         let dependent =
             cargo_utils::workspace_package(&release.metadata, &released.package.name).ok()?;
-        let mut expected = dep.clone();
-        expected.req = requirement.parse().ok()?;
-        expected.path = Some(new.package.package_path().ok()?.to_owned());
-        if !dependent.dependencies.contains(&expected) {
-            return None;
+        let tagged = LocalManifest::try_new(&dependent.manifest_path).ok()?;
+        let package_path = new.package.canonical_path().ok()?;
+        for path in changed {
+            let actual = declaration(&tagged, &path)?;
+            if actual.to_string() != declaration(&manifest, &path)?.to_string()
+                || !crate::is_dependency_referred_to_package(
+                    actual.as_table_like()?,
+                    dependent.package_path().ok()?,
+                    &package_path,
+                )
+            {
+                return None;
+            }
         }
-        if super::update_requirements(
-            &mut manifest,
-            &new.package.version,
-            &dep.name,
-            &old.canonical_path().ok()?,
-        )
-        .ok()?
-        {
-            tagged_manifests.insert(&dependent.manifest_path);
-        }
+        tagged_manifests.insert(&dependent.manifest_path);
     }
     // The exact rewrite must already be present at a dependency's release.
     // Compare contents because a merge tag or later compatible release may
@@ -1042,6 +1051,11 @@ fn manifest_at_dependency_release(
         .into_iter()
         .any(|path| crate::package_compare::matches_updated_manifest(path, &expected))
         .then_some(expected)
+}
+
+fn declaration<'a>(manifest: &'a LocalManifest, path: &[String]) -> Option<&'a toml_edit::Item> {
+    path.iter()
+        .try_fold(manifest.data.as_item(), |item, key| item.get(key.as_str()))
 }
 
 /// Whether the current checkout equals the released package, README included.

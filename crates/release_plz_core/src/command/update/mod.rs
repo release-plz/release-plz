@@ -238,49 +238,53 @@ pub(super) fn update_dependencies(
     );
     for manifest in all_manifests {
         let mut local_manifest = LocalManifest::try_new(manifest)?;
-        if update_requirements(&mut local_manifest, version, package_name, package_path)? {
+        if !update_requirements(&mut local_manifest, version, package_name, package_path)?
+            .is_empty()
+        {
             local_manifest.write()?;
         }
     }
     Ok(())
 }
 
-/// Apply local requirement updates in memory, returning whether any changed.
+/// Apply local requirement updates in memory and return the TOML keys of
+/// each rewritten declaration, including its table and any dependency alias.
 fn update_requirements(
     local_manifest: &mut LocalManifest,
     version: &Version,
     package_name: &str,
     package_path: &Utf8Path,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Vec<Vec<String>>> {
     let manifest = local_manifest.path.clone();
     let manifest_dir = crate::manifest_dir(&manifest)?;
-    let deps_to_update = local_manifest
-        .get_dependency_tables_mut()
-        .flat_map(|t| {
-            t.iter_mut().filter_map(|(name, d)| {
-                let d = d.as_table_like_mut()?;
-                let dependency_name = d
-                    .get("package")
-                    .and_then(|p| p.as_str())
-                    .unwrap_or(name.get());
-                (dependency_name == package_name).then_some(d)
-            })
-        })
-        .filter(|d| d.contains_key("version"))
-        .filter(|d| crate::is_dependency_referred_to_package(*d, manifest_dir, package_path));
-
-    let mut changed = false;
-    for dep in deps_to_update {
-        // Cargo rejects requirements that aren't strings.
-        let Some(old_req) = dep.get("version").and_then(toml_edit::Item::as_str) else {
-            continue;
-        };
-        let new_req = upgrade_requirement(old_req, version).with_context(|| {
-            format!("failed to update the requirement of `{package_name}` in {manifest}")
-        })?;
-        if let Some(new_req) = new_req {
-            dep.insert("version", toml_edit::value(new_req));
-            changed = true;
+    let mut changed = Vec::new();
+    for (table_path, table) in local_manifest.dependency_tables_mut_with_paths() {
+        for (name, item) in table.iter_mut() {
+            let Some(dep) = item.as_table_like_mut() else {
+                continue;
+            };
+            let dependency_name = dep
+                .get("package")
+                .and_then(|p| p.as_str())
+                .unwrap_or(name.get());
+            if dependency_name != package_name {
+                continue;
+            }
+            let Some(old_req) = dep.get("version").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            if !crate::is_dependency_referred_to_package(dep, manifest_dir, package_path) {
+                continue;
+            }
+            let new_req = upgrade_requirement(old_req, version).with_context(|| {
+                format!("failed to update the requirement of `{package_name}` in {manifest}")
+            })?;
+            if let Some(new_req) = new_req {
+                dep.insert("version", toml_edit::value(new_req));
+                let mut path = table_path.clone();
+                path.push(name.get().to_owned());
+                changed.push(path);
+            }
         }
     }
     Ok(changed)

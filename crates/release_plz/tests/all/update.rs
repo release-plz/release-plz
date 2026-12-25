@@ -6,6 +6,7 @@ use crate::helpers::{
     assert_cargo_semver_checks_is_installed, assert_locked_versions,
     cmd::{cargo_cmd, release_plz_cmd},
     locked_metadata,
+    test_context::run_set_version,
 };
 
 #[test]
@@ -1185,6 +1186,108 @@ fn private_cascade_checks_each_requirement_at_its_own_dependency_tag() {
         repo.add_all_and_commit("chore: release base").unwrap();
         repo.tag_lightweight("base-v1.1.0").unwrap();
 
+        run_workspace_update(&temp, &repo, None);
+        assert_locked_versions(repo.directory(), &[("internal", expected)]);
+    }
+}
+
+#[test]
+fn private_cascade_distinguishes_versionless_and_wildcard_paths() {
+    let versionless = "version = \"1.0.0\"\npublish = false\n\
+                       [dependencies]\nother = { path = \"../other\" }\n\
+                       [target.'cfg(unix)'.dependencies]\n\
+                       renamed = { package = \"base\", path = \"../base\", version = \"=1.0.0\" }\n";
+    let mixed = format!(
+        "{versionless}[dev-dependencies]\nother = {{ path = \"../other\", version = \"*\" }}\n"
+    );
+    let (temp, repo) = private_cascade_workspace(
+        &[
+            ("base", "version = \"1.0.0\"\n"),
+            ("other", "version = \"1.0.0\"\n"),
+            ("versionless", versionless),
+            ("internal", &mixed),
+            ("manual", &mixed),
+        ],
+        "",
+        "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\nchangelog_update = false\n",
+    );
+    run_set_version(repo.directory(), "other@2.0.0-rc.1");
+    let path = repo.directory().join("manual/Cargo.toml");
+    let rewritten = fs_err::read_to_string(&path).unwrap();
+    let mut misplaced = rewritten.parse::<toml_edit::DocumentMut>().unwrap();
+    let normal = misplaced["dependencies"]["other"].clone();
+    let dev = misplaced["dev-dependencies"]["other"].clone();
+    assert!(normal.get("version").is_none());
+    assert_eq!(dev["version"].as_str(), Some("2.0.0-rc.1"));
+    // At `other`'s release, `manual` has the right requirement in the wrong table.
+    misplaced["dependencies"]["other"] = dev;
+    misplaced["dev-dependencies"]["other"] = normal;
+    fs_err::write(&path, misplaced.to_string()).unwrap();
+    repo.add_all_and_commit("chore: release other").unwrap();
+    // As with a shared tag template, the numeric tag selects the snapshot
+    // while the package's Cargo.toml supplies the prerelease version.
+    repo.tag_lightweight("other-v1.1.0").unwrap();
+    fs_err::write(path, rewritten).unwrap();
+    run_set_version(repo.directory(), "base@1.1.0");
+    repo.add_all_and_commit("chore: release base").unwrap();
+    repo.tag_lightweight("base-v1.1.0").unwrap();
+
+    run_workspace_update(&temp, &repo, None);
+    assert_locked_versions(
+        repo.directory(),
+        &[
+            ("versionless", "1.0.0"),
+            ("internal", "1.0.0"),
+            ("manual", "1.0.1"),
+        ],
+    );
+}
+
+#[test]
+fn private_cascade_keeps_unproven_requirement_precision_changes() {
+    for (via_prerelease, tighten, expected) in [
+        (false, false, "1.0.0"),
+        (false, true, "1.0.1"),
+        (true, false, "1.0.1"),
+    ] {
+        let (temp, repo) = private_cascade_workspace(
+            &[
+                ("base", "version = \"1.2.0\"\n"),
+                (
+                    "internal",
+                    "version = \"1.0.0\"\npublish = false\n[dependencies]\n\
+                     base = { path = \"../base\", version = \"=1.2\" }\n",
+                ),
+            ],
+            "",
+            "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\nchangelog_update = false\n",
+        );
+        let path = repo.directory().join("internal/Cargo.toml");
+        if via_prerelease {
+            run_set_version(repo.directory(), "base@2.0.0-rc.1");
+            assert!(
+                fs_err::read_to_string(&path)
+                    .unwrap()
+                    .contains("\"=2.0.0-rc.1\"")
+            );
+            repo.add_all_and_commit("chore: release candidate").unwrap();
+            repo.tag_lightweight("base-v2.0.0-rc.1").unwrap();
+        }
+        run_set_version(repo.directory(), "base@2.0.0");
+        let manifest = fs_err::read_to_string(&path).unwrap();
+        if via_prerelease {
+            assert!(manifest.contains("\"=2.0.0\""));
+        } else {
+            assert!(manifest.contains("\"=2.0\""));
+        }
+        if tighten {
+            fs_err::write(&path, manifest.replace("\"=2.0\"", "\"=2.0.0\"")).unwrap();
+        }
+        repo.add_all_and_commit("chore: release base").unwrap();
+        repo.tag_lightweight("base-v2.0.0").unwrap();
+
+        // The latest snapshots alone can't distinguish a prerelease rewrite
+        // from manually tightening the direct update.
         run_workspace_update(&temp, &repo, None);
         assert_locked_versions(repo.directory(), &[("internal", expected)]);
     }
