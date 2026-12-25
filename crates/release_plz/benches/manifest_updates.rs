@@ -4,8 +4,8 @@ use cargo_metadata::{Package, semver::Version};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use release_plz_core::fs_utils::Utf8TempDir;
 
-/// Isolate manifest processing from Git history and Cargo subprocesses. Updating
-/// one independent package still scans every workspace manifest for dependents.
+/// Measure one package update and the search for dependents in cached Cargo
+/// metadata, without running Git or Cargo in the timing loop.
 fn manifest_updates(c: &mut Criterion) {
     let mut group = c.benchmark_group("manifest_updates");
     group
@@ -24,8 +24,7 @@ fn manifest_updates(c: &mut Criterion) {
                 let package = fixture.directory.path().join("packages/package-0");
                 let versions = [Version::new(1, 0, 1), Version::new(1, 0, 2)];
                 b.iter(|| {
-                    // Alternate versions so every iteration changes the target;
-                    // unrelated manifests have no dependency requirements to update.
+                    // Alternate versions so every iteration changes the target.
                     release_plz_core::set_version(
                         &packages,
                         &package,

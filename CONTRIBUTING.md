@@ -99,10 +99,12 @@ Each history starts with fixes and ends with a fix, a feature, or a breaking
 change so the version calculation scans every commit. Input construction and
 correctness checks happen outside the timing loop.
 
-The `manifest_updates` suite isolates updating one package version in workspaces
-of 10 and 100 independent packages. It includes scanning all manifests for local
-dependency requirements, but excludes fixture creation and Cargo metadata. Each
-iteration alternates the target version; unrelated manifests stay unchanged.
+The `manifest_updates` suite alternates one package's version in workspaces of
+10 and 100 independent packages. Each timed iteration reads and writes the
+target manifest, reads the workspace manifest, and checks cached Cargo metadata
+for dependents. It neither reads nor writes unrelated package manifests.
+Fixture creation, Cargo metadata collection, and version checks happen outside
+the timing loop.
 
 Pass a name filter to select a case, or `--test` to execute each selected case
 once and validate it without statistical measurement. Long-running CLI cases can
