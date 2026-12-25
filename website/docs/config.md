@@ -269,9 +269,9 @@ changes can still be updated. An independent package in an explicit version
 group still follows that group.
 
 Cargo still updates inherited versions and local dependency requirements.
-In Git-only mode, a requirement rewrite in a local dependency's tagged
-release commit won't trigger a later release by itself. Other manifest edits
-and changes to locked dependencies of executables still count.
+When both packages use `git_only`, release-plz checks the dependency's tag
+to recognize a rewritten path requirement on later runs. Other manifest
+edits and changes to locked dependencies of executables still count.
 The `release` command still uses the resulting manifest versions for tags
 and publishing. Disable tagging or publishing separately if needed.
 

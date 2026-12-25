@@ -1085,13 +1085,7 @@ fn private_cascade_preserves_requirements_and_explicit_releases() {
         "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n[[package]]\nname = \"binary\"\ndependent_update = true\n",
     );
     change_package(&repo, "base", "feat: change base");
-    let mut update = release_plz_cmd(&temp.path().join("target"));
-    update
-        .current_dir(repo.directory())
-        .arg("update")
-        .env("CARGO_NET_OFFLINE", "true");
-    let output = update.assert().success().get_output().stdout.clone();
-    let summary = String::from_utf8(output).unwrap();
+    let summary = run_workspace_update(&temp, &repo, None);
     assert_locked_versions(
         repo.directory(),
         &[
@@ -1119,13 +1113,17 @@ fn private_cascade_preserves_requirements_and_explicit_releases() {
         );
     }
 
-    // The rewritten requirement is still a diff against internal-v1.0.0.
-    // It must not cause a delayed release on the next run.
+    // Tag the merge, even though Git's path history for internal only shows
+    // the release commit that rewrote its requirement.
+    repo.checkout_new_branch("release").unwrap();
     repo.add_all_and_commit("chore: release").unwrap();
+    repo.checkout_head().unwrap();
+    repo.git(&["merge", "--no-ff", "--no-edit", "release"])
+        .unwrap();
     for tag in ["base-v1.1.0", "sibling-v1.1.0", "binary-v1.0.1"] {
         repo.tag_lightweight(tag).unwrap();
     }
-    update.assert().success();
+    run_workspace_update(&temp, &repo, None);
     repo.is_clean().unwrap();
 
     // A real edit to the same dependency must still count.
@@ -1138,8 +1136,40 @@ fn private_cascade_preserves_requirements_and_explicit_releases() {
     .unwrap();
     repo.add_all_and_commit("fix: disable default features")
         .unwrap();
-    update.assert().success();
+    run_workspace_update(&temp, &repo, None);
     assert_locked_versions(repo.directory(), &[("internal", "1.0.1")]);
+}
+
+#[test]
+fn private_cascade_preserves_manual_edits_in_a_dependency_release() {
+    let (temp, repo) = released_workspace(
+        &[
+            ("base", "version = \"1.0.0\"\n"),
+            ("other", "version = \"1.0.0\"\n"),
+            (
+                "internal",
+                "version = \"0.1.0\"\npublish = false\n[dependencies]\n\
+                 base = { path = \"../base\", version = \"=1.0.0\" }\n\
+                 other = { path = \"../other\", version = \"1.0.0\" }\n",
+            ),
+        ],
+        "",
+        "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n\
+         [[package]]\nname = \"other\"\nrelease = false\n",
+    );
+    // Only base was released. Raising the minimum for other in the same commit
+    // is a manual edit, even though it matches the local version.
+    for name in ["base", "other", "internal"] {
+        let path = repo.directory().join(name).join("Cargo.toml");
+        let manifest = fs_err::read_to_string(&path).unwrap();
+        fs_err::write(path, manifest.replace("1.0.0", "1.1.0")).unwrap();
+    }
+    generate_lockfile(repo.directory());
+    repo.add_all_and_commit("fix: require the new API").unwrap();
+    repo.tag_lightweight("base-v1.1.0").unwrap();
+
+    run_workspace_update(&temp, &repo, None);
+    assert_locked_versions(repo.directory(), &[("internal", "0.1.1")]);
 }
 
 #[test]

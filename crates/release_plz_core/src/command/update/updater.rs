@@ -789,7 +789,9 @@ impl Updater<'_> {
         let mut retained_changes = history::RetainedChanges::new(repository, head, &graph, &paths)?;
         let mut checkout_package_files = history::CheckoutPackageFiles::new(repository, &graph);
         let config = self.req.get_package_config(&package.name);
-        let dependency_releases = (!config.generic.dependent_update).then_some(registry_packages);
+        let updated_manifest = released
+            .filter(|_| checked_out_history && !config.generic.dependent_update)
+            .and_then(|(p, _)| manifest_at_dependency_release(p, registry_packages));
         for (index, commit) in graph.iter().enumerate() {
             let current_commit_hash = commit.id.as_str();
             // Stop lineages that have reached an equal snapshot. Still inspect
@@ -806,9 +808,6 @@ impl Updater<'_> {
             // Equality and changed-file checks inspect the same snapshot.
             let local_package_files = checkout_package_files.files_at(index);
             if let Some((released_package, released_path)) = released {
-                let updated_manifest = dependency_releases.and_then(|packages| {
-                    manifest_at_dependency_release(released_package, packages, current_commit_hash)
-                });
                 let are_packages_equal = check_package_equality(
                     package,
                     package_path,
@@ -981,49 +980,59 @@ fn set_registry_version(package: &Package, released_version: &Version, diff: &mu
     }
 }
 
-/// A Git-only package that skipped a dependent release still had its path
-/// requirements updated. At a dependency's release commit, replay those edits
-/// on the last tagged manifest so that only the exact generated change is ignored.
+/// Replay the requirement writer on the dependent's last tagged manifest.
+/// Each path dependency needs its own newer Git release. A version bump in
+/// another dependency's workspace snapshot alone could be a manual edit.
 fn manifest_at_dependency_release(
     released: &RegistryPackage,
     registry_packages: &PackagesCollection,
-    commit: &str,
 ) -> Option<String> {
     let previous = released.released_workspace()?;
-    let dependencies = released
+    let mut manifest = LocalManifest::try_new(&released.package.manifest_path).ok()?;
+    let mut tagged_manifests = HashSet::new();
+    for dep in released
         .package
         .dependencies
         .iter()
-        .filter(|dep| dep.path.is_some());
-    let release = dependencies
-        .clone()
-        .filter_map(|dep| {
-            registry_packages
-                .get_registry_package(&dep.name)?
-                .released_workspace()
-        })
-        .find(|workspace| workspace.commit == commit)?;
-
-    let mut manifest = LocalManifest::try_new(&released.package.manifest_path).ok()?;
-    let mut changed = false;
-    for dep in dependencies {
-        let (Ok(old), Ok(new)) = (
+        .filter(|dep| dep.path.is_some())
+    {
+        let (Ok(old), Some(new)) = (
             cargo_utils::workspace_package(&previous.metadata, &dep.name),
-            cargo_utils::workspace_package(&release.metadata, &dep.name),
+            registry_packages.get_registry_package(&dep.name),
         ) else {
             continue;
         };
-        if new.version > old.version {
-            changed |= super::update_requirements(
-                &mut manifest,
-                &new.version,
+        let Some(release) = new.released_workspace() else {
+            continue;
+        };
+        if new.package.version <= old.version {
+            continue;
+        }
+        let dependent =
+            cargo_utils::workspace_package(&release.metadata, &released.package.name).ok()?;
+        // Only replay a rewrite already applied at this dependency's own
+        // tag. A later tag might include a manually tightened minimum.
+        let rewrite = |manifest: &mut LocalManifest, dependency: &Package| {
+            super::update_requirements(
+                manifest,
+                &new.package.version,
                 &dep.name,
-                &old.canonical_path().ok()?,
+                &dependency.canonical_path()?,
             )
-            .ok()?;
+        };
+        let mut tagged = LocalManifest::try_new(&dependent.manifest_path).ok()?;
+        if !rewrite(&mut tagged, &new.package).ok()? && rewrite(&mut manifest, old).ok()? {
+            tagged_manifests.insert(&dependent.manifest_path);
         }
     }
-    changed.then(|| manifest.to_string())
+    // The exact rewrite must already be present at a dependency's release.
+    // Compare contents because a merge tag or later compatible release may
+    // not appear in the Git history limited to the dependent's paths.
+    let expected = manifest.to_string();
+    tagged_manifests
+        .into_iter()
+        .any(|path| fs_err::read_to_string(path).is_ok_and(|text| text == expected))
+        .then_some(expected)
 }
 
 /// Whether the current checkout equals the released package, README included.
