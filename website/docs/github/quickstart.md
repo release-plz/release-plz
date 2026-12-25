@@ -21,41 +21,43 @@ Follow the steps below to set up the GitHub Action.
 
    ![workflow permission](../assets/workflow_permissions.png)
 
-## 2. Set the `CARGO_REGISTRY_TOKEN` secret
+## 2. Choose how to authenticate with the registry {/*#2-set-the-cargo_registry_token-secret*/}
 
-:::tip
-If you want to use [trusted publishing](https://crates.io/docs/trusted-publishing),
-don't use the
-[`rust-lang/crates-io-auth-action`](https://github.com/rust-lang/crates-io-auth-action)
-action, and don't set the `CARGO_REGISTRY_TOKEN`
-secret (if you already use `CARGO_REGISTRY_TOKEN`, remove it from your workflow file entirely).
-`release-plz` implements the same crates-io API calls of the `rust-lang/crates-io-auth-action`
-action, and uses them to obtain a token when necessary.
+Choose one method. Both jobs still need `GITHUB_TOKEN` to access GitHub.
 
-Set `id-token: write` in the permissions of the job that runs `release-plz release`.
+### Trusted publishing on crates.io
 
-Remember to follow the crates.io docs to set up trusted publishing for all your crates.
-Also, new crates can't be published with trusted publishing — you need to publish them
-manually the first time.
-This is a limitation of crates.io, not release-plz.
-:::
+With [trusted publishing](https://crates.io/docs/trusted-publishing), release-plz obtains
+a short-lived token automatically. You don't need a registry secret or the
+[`rust-lang/crates-io-auth-action`](https://github.com/rust-lang/crates-io-auth-action) action.
 
-Release-plz needs a token to publish your packages to the cargo registry.
+1. Publish the first version of each new crate manually with `cargo publish`.
+   Trusted publishing is available for subsequent versions.
+2. In each crate's settings on crates.io, add a trusted publisher for GitHub Actions.
+   Enter the repository owner, repository name and workflow filename (e.g. `release-plz.yml`).
+   If you specify a GitHub environment, set the same `environment` on the
+   `release-plz-release` job alongside `runs-on`.
+3. In the workflow below, uncomment `id-token: write` under `permissions` in
+   `release-plz-release` only.
+4. Delete the entire `CARGO_REGISTRY_TOKEN` line from the `env` block in **both jobs**.
+   Deleting only the GitHub secret leaves the variable set to an empty string,
+   which prevents trusted publishing.
 
-1. Retrieve your registry token following
-   [this](https://doc.rust-lang.org/cargo/reference/publishing.html#before-your-first-publish)
-   guide.
-2. Add your cargo registry token as a secret in your repository following
-   [this](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#creating-secrets-for-a-repository)
-   guide.
+### Registry token
+
+1. [Get a registry token](https://doc.rust-lang.org/cargo/reference/publishing.html#before-your-first-publish).
+2. Add it as a
+   [repository secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#creating-secrets-for-a-repository)
+   named `CARGO_REGISTRY_TOKEN`.
 
 As specified in the `cargo publish`
 [options](https://doc.rust-lang.org/cargo/commands/cargo-publish.html#publish-options):
 
-- The token for [crates.io](https://crates.io/) shall be specified with the `CARGO_REGISTRY_TOKEN`
-  environment variable.
-- Tokens for other registries shall be specified with environment variables of the form
-  `CARGO_REGISTRIES_NAME_TOKEN` where `NAME` is the name of the registry in all capital letters.
+- For [crates.io](https://crates.io/), set `CARGO_REGISTRY_TOKEN` in the `release-plz-release` job.
+  You can omit it from `release-plz-pr`.
+- For other registries, use `CARGO_REGISTRIES_NAME_TOKEN` as the environment variable,
+  replacing `NAME` with the uppercase registry name and hyphens with underscores.
+  For private registries, set this variable in both jobs.
 
 If you are creating a new crates.io token, specify the scopes `publish-new` and `publish-update`:
 
@@ -84,7 +86,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: read
-      # Enabled the following for trusted-publishing
+      # For trusted publishing, uncomment the next line.
       # id-token: write
     steps:
       - &checkout
@@ -102,7 +104,7 @@ jobs:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Disable the following from being set when using trusted-publishing
+          # For trusted publishing, delete the next line even if the secret is unset.
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # Create a PR with the new versions and changelog, preparing the next release.
@@ -124,6 +126,7 @@ jobs:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # For trusted publishing, delete the next line even if the secret is unset.
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 ```
 
@@ -178,7 +181,7 @@ jobs:
       contents: write
       # Detect the release PR and its commits.
       pull-requests: read
-      # Let github generate a OIDC token for trusted publishing
+      # For trusted publishing, uncomment the next line.
       # id-token: write
     steps:
       - &checkout
@@ -201,6 +204,7 @@ jobs:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # For trusted publishing, delete the next line even if the secret is unset.
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # Create a PR with the new versions and changelog, preparing the next release.
@@ -231,7 +235,7 @@ jobs:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # In `release-plz-pr` this is only required if you are using a private registry.
+          # For trusted publishing, delete the next line even if the secret is unset.
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 ```
 
