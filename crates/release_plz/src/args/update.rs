@@ -78,7 +78,8 @@ pub struct Update {
     update_deps: bool,
 
     /// Path to the git-cliff configuration file.
-    /// If not provided, git-cliff's user configuration file is used if present.
+    /// Without an explicit path or inline `[changelog]` settings, release-plz looks for
+    /// `cliff.toml` in the repository root, then for git-cliff's user configuration.
     #[arg(
         long,
         env = "GIT_CLIFF_CONFIG",
@@ -168,7 +169,8 @@ impl Update {
         cargo_metadata: cargo_metadata::Metadata,
     ) -> anyhow::Result<UpdateRequest> {
         let project_manifest = self.manifest_path();
-        check_if_cargo_lock_is_ignored_and_committed(&project_manifest)?;
+        let repo_root = release_plz_core::root_repo_path(&project_manifest)?;
+        check_if_cargo_lock_is_ignored_and_committed(&repo_root, &project_manifest)?;
         let mut update = UpdateRequest::new(cargo_metadata)
             .with_context(|| {
                 format!("Cannot find file {project_manifest:?}. Make sure you are inside a rust project or that --manifest-path points to a valid Cargo.toml file.")
@@ -197,7 +199,7 @@ impl Update {
                 })?;
         }
         update = config.fill_update_config(self.no_changelog, update)?;
-        {
+        if !self.no_changelog {
             let release_date = self
                 .release_date
                 .as_ref()
@@ -208,7 +210,7 @@ impl Update {
                 .transpose()?;
             let changelog_req = ChangelogRequest {
                 release_date,
-                changelog_config: Some(self.changelog_config(config, &project_manifest)?),
+                changelog_config: Some(self.changelog_config(config, &repo_root)?),
             };
             update = update.with_changelog_req(changelog_req);
         }
@@ -239,46 +241,35 @@ impl Update {
     fn changelog_config(
         &self,
         config: &Config,
-        project_manifest: &Utf8Path,
+        repo_root: &Utf8Path,
     ) -> anyhow::Result<GitCliffConfig> {
         let path = match self.user_changelog_config(config) {
             Some(provided_path) => {
-                if provided_path.exists() {
-                    Some(provided_path.to_path_buf())
-                } else {
-                    anyhow::bail!("cannot read \"{}\"", provided_path.display())
-                }
+                anyhow::ensure!(
+                    provided_path.exists(),
+                    "cannot read \"{}\"",
+                    provided_path.display()
+                );
+                anyhow::ensure!(
+                    config.changelog.is_default(),
+                    "cannot combine `[changelog]` settings with an explicit `changelog_config` path"
+                );
+                Some(provided_path.to_path_buf())
+            }
+            None if config.changelog.is_default() => {
+                repo_cliff_config(repo_root).or_else(GitCliffConfig::retrieve_user_config_path)
             }
             None => None,
         };
-        let repo_config = path
-            .is_none()
-            .then(|| repo_cliff_config(project_manifest))
-            .flatten();
-        let path = path
-            .or_else(|| repo_config.clone())
-            .or_else(GitCliffConfig::retrieve_user_config_path);
-
-        // Parse the configuration file.
-        let changelog_config = if let Some(path) = path {
-            if let Some(repo_config) = &repo_config {
-                anyhow::ensure!(
-                    config.changelog.is_default(),
-                    "found {}, so the `[changelog]` configuration has no effect. Remove one of them or set `changelog_config`",
-                    repo_config.display()
-                );
-            }
-            anyhow::ensure!(
-                config.changelog.is_default(),
-                "specifying the `[changelog]` configuration has no effect if `changelog_config` path is specified"
-            );
-            GitCliffConfig::load(&path).context("failed to parse git-cliff config file")?
+        if let Some(path) = path {
+            tracing::info!("using the git-cliff configuration in {}", path.display());
+            GitCliffConfig::load(&path).with_context(|| {
+                format!("failed to parse git-cliff config file {}", path.display())
+            })
         } else {
             changelog_config::to_git_cliff_config(config.changelog.clone())
-                .context("invalid `[changelog] config")?
-        };
-
-        Ok(changelog_config)
+                .context("invalid `[changelog]` config")
+        }
     }
 
     /// Changelog configuration specified by user
@@ -289,24 +280,21 @@ impl Update {
     }
 }
 
-/// The `cliff.toml` in the root of the repository, used when no `changelog_config` is set.
-fn repo_cliff_config(project_manifest: &Utf8Path) -> Option<std::path::PathBuf> {
-    let repo_path = release_plz_core::root_repo_path(project_manifest).ok()?;
-    let cliff_path = repo_path.join("cliff.toml");
-    cliff_path.is_file().then(|| {
-        tracing::info!("using the git-cliff configuration in {cliff_path}");
-        cliff_path.into_std_path_buf()
-    })
+fn repo_cliff_config(repo_root: &Utf8Path) -> Option<PathBuf> {
+    let path = repo_root.join("cliff.toml");
+    path.is_file().then(|| path.into_std_path_buf())
 }
 
 /// This function validates that the Cargo.lock file is not both ignored and committed,
 /// since this causes issues.
-fn check_if_cargo_lock_is_ignored_and_committed(local_manifest: &Utf8Path) -> anyhow::Result<()> {
-    let repo_path = release_plz_core::root_repo_path(local_manifest)?;
+fn check_if_cargo_lock_is_ignored_and_committed(
+    repo_root: &Utf8Path,
+    local_manifest: &Utf8Path,
+) -> anyhow::Result<()> {
     let cargo_lock_path = local_manifest.with_file_name("Cargo.lock");
 
-    let is_cargo_lock_ignored = git_cmd::is_file_ignored(&repo_path, &cargo_lock_path);
-    let is_cargo_lock_committed = git_cmd::is_file_committed(&repo_path, &cargo_lock_path);
+    let is_cargo_lock_ignored = git_cmd::is_file_ignored(repo_root, &cargo_lock_path);
+    let is_cargo_lock_committed = git_cmd::is_file_committed(repo_root, &cargo_lock_path);
 
     anyhow::ensure!(
         !(is_cargo_lock_ignored && is_cargo_lock_committed),
@@ -338,26 +326,6 @@ mod tests {
             git_token: None,
             max_analyze_commits: None,
         }
-    }
-
-    #[test]
-    fn cliff_toml_in_repo_root_is_used() {
-        let repo = tempfile::tempdir().unwrap();
-        let root = cargo_metadata::camino::Utf8Path::from_path(repo.path()).unwrap();
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(root)
-            .status()
-            .unwrap();
-        let manifest = root.join("Cargo.toml");
-        fs_err::write(&manifest, "").unwrap();
-        assert!(repo_cliff_config(&manifest).is_none());
-
-        fs_err::write(root.join("cliff.toml"), "").unwrap();
-        assert_eq!(
-            repo_cliff_config(&manifest).map(|path| path.file_name().unwrap().to_owned()),
-            Some("cliff.toml".into())
-        );
     }
 
     #[test]

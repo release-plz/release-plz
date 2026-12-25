@@ -573,7 +573,7 @@
         },
         "changelog_config": {
           "title": "Changelog Config",
-          "description": "Path to the git cliff configuration file. Defaults to the `keep a changelog` configuration.",
+          "description": "Path to the git-cliff configuration file. Without a path or inline `[changelog]` settings,\nrelease-plz checks for `cliff.toml` in the repository root, then git-cliff's user configuration.",
           "type": [
             "string",
             "null"
