@@ -379,7 +379,7 @@ async fn update_pr_metadata(
     git_client: &GitClient,
     opened_pr: &GitPr,
     new_pr: &Pr,
-) -> Result<(), GitError> {
+) -> anyhow::Result<()> {
     let pr_edit = {
         let mut pr_edit = PrEdit::new();
         if opened_pr.title != new_pr.title {
@@ -391,10 +391,7 @@ async fn update_pr_metadata(
         pr_edit
     };
     if pr_edit.contains_edit() {
-        git_client
-            .edit_pr(opened_pr.number, pr_edit)
-            .await
-            .map_err(|error| error.context(format!("cannot edit pr {}", opened_pr.number)))?;
+        git_client.edit_pr(opened_pr.number, pr_edit).await?;
     }
     let existing_labels = opened_pr.label_names();
     if new_pr

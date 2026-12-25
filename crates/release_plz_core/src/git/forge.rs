@@ -517,7 +517,7 @@ impl GitClient {
         }
     }
 
-    pub async fn edit_pr(&self, pr_number: u64, pr_edit: PrEdit) -> Result<(), GitError> {
+    pub async fn edit_pr(&self, pr_number: u64, pr_edit: PrEdit) -> anyhow::Result<()> {
         let req = match self.forge {
             ForgeType::Github | ForgeType::Gitea => self
                 .client
@@ -532,8 +532,12 @@ impl GitClient {
         };
         debug!("editing pr: {req:?}");
 
-        let response = req.send().await?;
-        GitError::check_response(response).await?;
+        req.send()
+            .await
+            .with_context(|| format!("cannot edit pr {pr_number}"))?
+            .successful_status()
+            .await
+            .with_context(|| format!("forge rejected the edit of pr {pr_number}"))?;
 
         Ok(())
     }
