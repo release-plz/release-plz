@@ -609,8 +609,16 @@ second. The prefix does not select a target branch or change how release-plz fin
 previous package version.
 
 :::warning
-Before changing the prefix, close the old release PR:
-release-plz won't detect it anymore and will open a new one.
+Older versions of `release-pr` ignore the target branch and `RELEASE_PLZ_PR_BRANCH_PREFIX`.
+They can update or close any PR whose source branch starts with the `pr_branch_prefix`
+from the TOML config file. The default `release-plz-` also matches branches starting
+with `release-plz-v0.4-` in the maintenance example above.
+
+Upgrade or pause older jobs before adding a second target. If you roll back, resume
+each job only when its configured prefix cannot match another target's PRs.
+
+Before changing the prefix, close the old release PR. Otherwise, release-plz won't detect
+it and will open a new one.
 :::
 
 #### The `pr_draft` field

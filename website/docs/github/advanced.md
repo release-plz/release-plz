@@ -80,8 +80,9 @@ If you want to run other checks before releasing (e.g. `cargo test`), you have t
 ## Close old release PRs
 
 Release-plz updates the release PR by force-pushing to it.
-If you want release-plz to open new release PRs instead of updating the old ones,
-you can close the old release PR before running release-plz:
+To open a new release PR instead, close the old one before running release-plz.
+This example checks all open PRs targeting the pushed branch. It closes PRs from the
+same repository whose branch names match the default prefix and a valid UTC timestamp.
 
 ```yml
 jobs:
@@ -104,14 +105,17 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
-          # Only close generated PRs for this branch and the default prefix.
-          gh pr list --state open --base "$GITHUB_REF_NAME" \
-            --json number,headRefName,isCrossRepository \
-            --jq '.[] | select(.isCrossRepository == false)
-              | select(.headRefName | test("^release-plz-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z$"))
-              | .number' |
+          # Fetch every page before closing PRs so the results don't shift between pages.
+          gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f base="$GITHUB_REF_NAME" -f per_page=100 |
+          jq -r '
+            "release-plz-%04Y-%m-%dT%H-%M-%SZ" as $format
+            | .[][]
+            | select(.head.repo.full_name == env.GITHUB_REPOSITORY)
+            | select(.head.ref | . == (strptime($format) | mktime | strftime($format))?)
+            | .number' |
           while read -r release_pr; do
-            gh pr close "$release_pr"
+            gh pr close "$release_pr" --repo "$GITHUB_REPOSITORY"
           done
       - name: Run release-plz PR
         uses: release-plz/action@v0.5
