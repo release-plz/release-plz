@@ -39,7 +39,7 @@ pub fn init(manifest_path: &Utf8Path, toml_check: bool) -> anyhow::Result<()> {
         store_cargo_token()?;
     }
 
-    let persist_credentials = should_use_persist_credentials()?;
+    let persist_credentials = !should_disable_persist_credentials()?;
 
     enable_pr_permissions(&repo_url)?;
     let github_token = store_github_token()?;
@@ -64,7 +64,7 @@ fn should_use_trusted_publishing() -> anyhow::Result<bool> {
     )
 }
 
-fn should_use_persist_credentials() -> anyhow::Result<bool> {
+fn should_disable_persist_credentials() -> anyhow::Result<bool> {
     ask_confirmation(
         "👉 Do you want to set `persist-credentials: false` in CI? If yes, you can't use tag signing. (Recommended). Learn more at https://release-plz.dev/docs/github/persist-credentials.",
     )
