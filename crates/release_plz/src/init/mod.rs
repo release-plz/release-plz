@@ -5,51 +5,42 @@ use std::io::Write;
 
 use anyhow::Context;
 use cargo_metadata::camino::{Utf8Path, Utf8PathBuf};
-use release_plz_core::{Project, ReleaseMetadata, ReleaseMetadataBuilder};
+use release_plz_core::{Project, ReleaseMetadata, ReleaseMetadataBuilder, manifest_dir};
 use std::collections::HashSet;
+
+use crate::args::{Init, manifest_command::ManifestCommand as _};
 
 const CARGO_REGISTRY_TOKEN: &str = "CARGO_REGISTRY_TOKEN";
 const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
 const CUSTOM_GITHUB_TOKEN: &str = "RELEASE_PLZ_TOKEN";
 
-#[derive(Debug)]
-pub struct InitRequest {
-    pub manifest_path: Utf8PathBuf,
-    pub cargo_toml_check: bool,
-    /// Create a `release-plz.toml` file with default configuration.
-    pub create_config: bool,
-    /// Initialize the release-plz CI workflow.
-    pub create_ci: bool,
-}
+pub fn init(args: &Init) -> anyhow::Result<()> {
+    if !args.no_ci {
+        ensure_gh_is_installed()?;
+    }
 
-pub fn init(input: &InitRequest) -> anyhow::Result<()> {
     // Create a Project instance to check mandatory fields
-    let metadata = cargo_utils::get_manifest_metadata(&input.manifest_path)?;
+    let manifest_path = args.manifest_path();
+    let metadata = args.cargo_metadata()?;
     let project = Project::new(
-        &input.manifest_path,
+        &manifest_path,
         None,
         &HashSet::new(),
         &metadata,
         &NoopReleaseMetadataBuilder,
     )?;
 
-    if input.cargo_toml_check {
+    if !args.no_toml_check {
         project.check_mandatory_fields()?;
     }
 
-    if input.create_config {
-        config_init::create_default_config()?;
+    if args.config {
+        config_init::create_default_config(manifest_dir(&manifest_path)?)?;
     }
 
-    if input.create_ci {
-        initialize_ci(&project)?;
+    if args.no_ci {
+        return Ok(());
     }
-
-    Ok(())
-}
-
-fn initialize_ci(project: &Project) -> anyhow::Result<()> {
-    ensure_gh_is_installed()?;
 
     // get the repo url early to verify that the github repository is configured correctly
     let repo_url = gh::repo_url()?;
@@ -57,7 +48,7 @@ fn initialize_ci(project: &Project) -> anyhow::Result<()> {
     greet();
     let trusted_publishing = should_use_trusted_publishing()?;
     if trusted_publishing {
-        print_settings_urls(project)?;
+        print_settings_urls(&project)?;
     } else {
         store_cargo_token()?;
     }

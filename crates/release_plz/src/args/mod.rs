@@ -10,12 +10,12 @@ mod set_version;
 mod update;
 
 use anyhow::bail;
-use cargo_metadata::camino::Utf8Path;
 use clap::{
     ValueEnum,
     builder::{Styles, styling::AnsiColor},
 };
-use init::Init;
+pub(crate) use config_path::DEFAULT_CONFIG_PATHS;
+pub(crate) use init::Init;
 use set_version::SetVersion;
 use tracing::level_filters::LevelFilter;
 
@@ -31,16 +31,6 @@ const HELP_STYLES: Styles = Styles::styled()
     .usage(MAIN_COLOR.on_default().bold())
     .placeholder(SECONDARY_COLOR.on_default())
     .literal(SECONDARY_COLOR.on_default());
-
-pub fn config_paths() -> impl Iterator<Item = &'static Utf8Path> {
-    config_path::DEFAULT_CONFIG_PATHS
-        .iter()
-        .map(|path| Utf8Path::new(path))
-}
-
-pub fn main_config_path() -> &'static Utf8Path {
-    Utf8Path::new("release-plz.toml")
-}
 
 /// Release-plz manages versioning, changelogs, and releases for Rust projects.
 ///
@@ -105,10 +95,10 @@ pub enum Command {
     /// Write the JSON schema of the release-plz.toml configuration
     /// to .schema/latest.json
     GenerateSchema,
-    /// Initialize release-plz for the current GitHub repository.
+    /// Set up a GitHub Actions workflow or create a release-plz configuration file.
     ///
-    /// Stores the necessary tokens in the GitHub repository secrets and generates the
-    /// release-plz.yml GitHub Actions workflow file.
+    /// By default, set up GitHub Actions interactively. Use `--config --no-ci` to
+    /// create only the local configuration file, without the GitHub CLI.
     Init(Init),
     /// Edit the version of a package in Cargo.toml and changelog.
     ///

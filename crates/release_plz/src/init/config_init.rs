@@ -1,27 +1,32 @@
-use anyhow::Context;
+use std::{
+    collections::BTreeMap,
+    io::{ErrorKind, Write as _},
+};
 
-use crate::config::Config;
+use anyhow::Context as _;
+use cargo_metadata::camino::Utf8Path;
 
-/// Creates a default release-plz.toml file with basic configuration
-pub fn create_default_config() -> anyhow::Result<()> {
-    for config_path in crate::args::config_paths() {
-        if config_path.exists() {
-            println!("Config file already exists at {config_path:?}");
-            return Ok(());
+use crate::{args::DEFAULT_CONFIG_PATHS, config::Workspace};
+
+/// Create the preferred config file without replacing or shadowing an existing one.
+pub(super) fn create_default_config(directory: &Utf8Path) -> anyhow::Result<()> {
+    for name in DEFAULT_CONFIG_PATHS {
+        let path = directory.join(name);
+        match fs_err::symlink_metadata(&path) {
+            Ok(_) => {
+                println!("Config file already exists at {path}");
+                return Ok(());
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => (),
+            Err(err) => return Err(err.into()),
         }
     }
 
-    write_config()?;
-
-    Ok(())
-}
-
-fn write_config() -> anyhow::Result<()> {
-    let default_config = Config::default();
-    let toml_string =
-        toml::to_string(&default_config).context("Failed to serialize config to TOML")?;
-    let config_path = crate::args::main_config_path();
-    fs_err::write(config_path, toml_string).context("Failed to write config to file")?;
-    println!("Created default config file at {config_path}");
+    // Only emit the workspace. An empty `package = []` would prevent adding [[package]] tables.
+    let config = BTreeMap::from([("workspace", Workspace::default())]);
+    let contents = toml::to_string(&config).context("failed to serialize the default config")?;
+    let path = directory.join(DEFAULT_CONFIG_PATHS[0]);
+    fs_err::File::create_new(&path)?.write_all(contents.as_bytes())?;
+    println!("Created default config file at {path}");
     Ok(())
 }
