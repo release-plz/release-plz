@@ -31,7 +31,7 @@ pub const DEFAULT_PR_BODY_TEMPLATE: &str = r#"
 ```text
 {{ release.breaking_changes }}
 ```{% endif %}{% endfor %}
-{% if changes %}
+{% if changes | trim %}
 <details><summary><i><b>Changelog</b></i></summary><p>
 {{ changes }}
 </p></details>

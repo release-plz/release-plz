@@ -673,7 +673,7 @@ impl Updater<'_> {
             version,
             changelog,
             semver_check,
-            new_changelog_entry,
+            new_changelog_entry: new_changelog_entry.flatten(),
             registry_version,
         })
     }
@@ -1150,7 +1150,7 @@ struct ChangelogRepo<'a> {
 
 /// Return the following tuple:
 /// - the entire changelog (with the new entries);
-/// - the new changelog entry alone
+/// - the new changelog entry alone, if one was added
 ///   (i.e. changelog body update without header and footer).
 ///
 /// `previous_version` is the version `package` is released from, used when the
@@ -1163,7 +1163,7 @@ fn get_changelog(
     repo: Option<ChangelogRepo<'_>>,
     package: &Package,
     previous_version: &Version,
-) -> anyhow::Result<(String, String)> {
+) -> anyhow::Result<(String, Option<String>)> {
     let commits: Vec<git_cliff_core::commit::Commit> =
         commits.iter().map(|c| c.to_cliff_commit()).collect();
     let contributors = if repo.is_some() {
@@ -1215,16 +1215,21 @@ fn get_changelog(
         // This can happen when no version of the package was published,
         // but the changelog already contains the changes of the initial version
         // of the package (e.g. because a release PR was merged).
-        return Ok((old_changelog.to_string(), String::new()));
+        return Ok((old_changelog.to_string(), None));
     }
     let new_changelog = changelog_builder.build();
     let changelog = match old_changelog.current() {
         Some(old_changelog) => new_changelog.prepend(old_changelog)?,
         None => new_changelog.generate()?, // Old changelog doesn't exist.
     };
-    let body_only =
-        new_changelog_entry(changelog_builder).context("can't determine changelog body")?;
-    Ok((changelog, body_only.unwrap_or_default()))
+    // Prepending can preserve an existing entry for this version verbatim.
+    if old_changelog.current() == Some(changelog.as_str()) {
+        return Ok((changelog, None));
+    }
+    let body_only = new_changelog_entry(changelog_builder)
+        .context("can't determine changelog body")?
+        .filter(|entry| !entry.is_empty());
+    Ok((changelog, body_only))
 }
 
 fn new_changelog_entry(changelog_builder: ChangelogBuilder) -> anyhow::Result<Option<String>> {
