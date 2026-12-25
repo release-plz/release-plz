@@ -1068,13 +1068,15 @@ fn release_commits_keeps_workspace_bump_for_dependency_updates() {
 #[test]
 fn private_cascade_preserves_requirements_and_explicit_releases() {
     // Both inherited and exact path versions must move without inventing releases.
-    let (temp, repo) = released_workspace(
+    let (temp, repo) = private_cascade_workspace(
         &[
             ("base", "version.workspace = true\npublish = false\n"),
             ("sibling", "version.workspace = true\npublish = []\n"),
             (
                 "internal",
-                "version = \"1.0.0\"\npublish = false\n[dependencies]\nbase = { path = \"../base\", version = \"=1.0.0\" }\n",
+                "version = \"1.0.0\"\npublish = false\n\
+                 description = \"\"\"Internal\nlibrary\"\"\"\n\
+                 [dependencies]\nbase = { path = \"../base\", version = \"=1.0.0\" }\n",
             ),
             (
                 "binary",
@@ -1149,7 +1151,7 @@ fn private_cascade_checks_each_requirement_at_its_own_dependency_tag() {
         (Some("1"), "0.1.1"),
         (Some("1.1.0"), "0.1.0"),
     ] {
-        let (temp, repo) = released_workspace(
+        let (temp, repo) = private_cascade_workspace(
             &[
                 ("base", "version = \"1.0.0\"\n"),
                 ("other", "version = \"1.0.0\"\n"),
@@ -1186,6 +1188,25 @@ fn private_cascade_checks_each_requirement_at_its_own_dependency_tag() {
         run_workspace_update(&temp, &repo, None);
         assert_locked_versions(repo.directory(), &[("internal", expected)]);
     }
+}
+
+fn private_cascade_workspace(
+    packages: &[(&str, &str)],
+    workspace: &str,
+    config: &str,
+) -> (Utf8TempDir, Repo) {
+    let (temp, repo) = init_workspace(packages, workspace, config);
+    // Keep generated Rust sources identical to the tagged checkout and test
+    // Git's CRLF conversion of the rewritten manifest on every platform.
+    fs_err::write(
+        repo.directory().join(".gitattributes"),
+        "*.rs text eol=lf\ninternal/Cargo.toml text eol=crlf\n",
+    )
+    .unwrap();
+    repo.add_all_and_commit("chore: configure line endings")
+        .unwrap();
+    tag_workspace(&repo);
+    (temp, repo)
 }
 
 #[test]
@@ -1584,13 +1605,17 @@ fn released_workspace(
     release_plz_toml: &str,
 ) -> (Utf8TempDir, Repo) {
     let (temp_dir, repo) = init_workspace(packages, workspace_package_toml, release_plz_toml);
+    tag_workspace(&repo);
+    (temp_dir, repo)
+}
+
+fn tag_workspace(repo: &Repo) {
     repo.git(&["remote", "add", "origin", "https://github.com/test/project"])
         .unwrap();
     for package in locked_metadata(repo.directory()).workspace_packages() {
         repo.tag_lightweight(&format!("{}-v{}", package.name, package.version))
             .unwrap();
     }
-    (temp_dir, repo)
 }
 
 /// Changes the workspace version in the root `Cargo.toml` of `repo` from `from`

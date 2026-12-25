@@ -1040,7 +1040,7 @@ fn manifest_at_dependency_release(
     let expected = manifest.to_string();
     tagged_manifests
         .into_iter()
-        .any(|path| fs_err::read_to_string(path).is_ok_and(|text| text == expected))
+        .any(|path| crate::package_compare::matches_updated_manifest(path, &expected))
         .then_some(expected)
 }
 
