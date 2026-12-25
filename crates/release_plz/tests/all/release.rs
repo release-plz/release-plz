@@ -378,11 +378,23 @@ async fn release_dry_run_fails_like_release_if_cargo_publish_prints_an_error() {
 #[cfg_attr(not(feature = "docker-tests"), ignore)]
 async fn release_dry_run_does_not_share_the_cli_token_between_registries() {
     let context = TestContext::new().await;
+    // Simulate an unpublished package and check the credentials without contacting crates.io.
     let cargo_dir = fake_cargo(
         r#"#!/bin/sh
+if [ "$1" = info ]; then
+    echo 'error: could not find package' >&2
+    exit 101
+fi
 if [ "$1" = publish ]; then
     [ "$CARGO_REGISTRIES_TEST_REGISTRY_TOKEN" = "$EXPECTED_TOKEN" ] || exit 1
     [ -z "$CARGO_REGISTRIES_TEST_REGISTRY_SPARSE_TOKEN" ] || exit 1
+    case " $* " in
+        *" --registry crates-io "*)
+            [ "$CARGO_REGISTRY_TOKEN" = cli-token ] || exit 1
+            touch "$CARGO_HOME/checked-crates-io" ;;
+    esac
+    echo 'Uploading' >&2
+    exit 0
 fi
 exec "$REAL_CARGO" "$@"
 "#,
@@ -394,22 +406,29 @@ exec "$REAL_CARGO" "$@"
             .env("CARGO", cargo_dir.path().join("cargo"))
             .env("REAL_CARGO", env!("CARGO"))
             .env("CARGO_HOME", cargo_dir.path())
+            .env("CARGO_NET_OFFLINE", "true")
+            .env_remove("CARGO_REGISTRY_TOKEN")
             .env_remove("CARGO_REGISTRIES_TEST_REGISTRY_TOKEN")
             .env_remove("CARGO_REGISTRIES_TEST_REGISTRY_SPARSE_TOKEN")
             .env("EXPECTED_TOKEN", expected_token);
         command
     };
 
-    // The test registry is the only destination, so it can use the CLI token.
+    // A sole named registry can fall back to the CLI token if it has no token of its own.
     dry_run("cli-token").assert().success();
+    dry_run("registry-token")
+        .env("CARGO_REGISTRIES_TEST_REGISTRY_TOKEN", "registry-token")
+        .assert()
+        .success();
 
     set_publish_registries(
         &context,
         &context.gitea.repo,
-        &[TEST_REGISTRY, TEST_SPARSE_REGISTRY],
+        &[TEST_REGISTRY, TEST_SPARSE_REGISTRY, "crates-io"],
     );
-    context.push_all_changes("publish to two registries");
+    context.push_all_changes("publish to multiple registries");
     dry_run("").assert().success();
+    assert!(cargo_dir.path().join("checked-crates-io").exists());
     dry_run("cli-token")
         .args(["--registry", TEST_REGISTRY])
         .assert()

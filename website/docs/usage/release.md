@@ -42,6 +42,8 @@ Release-plz checks packages separately when:
 
 - Their registry or any of these settings differ: `publish_allow_dirty`,
   `publish_no_verify`, and `publish_all_features`.
+  Without `--registry`, packages that omit `publish` are checked separately
+  from packages that explicitly name the default registry.
 - They set `publish_features`, because Cargo applies `--features` differently to
   multiple packages.
 - Cargo is older than 1.90, which can't check multiple packages together.
