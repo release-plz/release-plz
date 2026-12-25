@@ -688,12 +688,19 @@ async fn release_pr_legacy_prefix_requires_explicit_configuration() {
 #[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_should_set_custom_pr_details() {
     let context = TestContext::new().await;
+    let base_branch = "release/0.1";
+    context.repo.checkout_new_branch(base_branch).unwrap();
+    context
+        .repo
+        .git(&["push", "-u", "origin", base_branch])
+        .unwrap();
 
     let config = r#"
 [workspace]
-pr_name = "release:{% if package and version and branch %} {{ package }} {{ version }} {{ branch }}{% endif %}"
+pr_name = "release{% if package and version %} {{ package }} v{{ version }}{% endif %} for {{ branch }}"
 pr_body = """
-{% for release in releases %}
+Target branch: {{ branch }}
+{%- for release in releases %}
 {% if release.title %}
 ### {{release.title}}
 {% endif %}
@@ -710,7 +717,7 @@ Changes:
     context.run_release_pr().success();
     let today = today();
 
-    let expected_title = format!("release: {} 0.1.0 main", context.gitea.repo);
+    let expected_title = format!("release {} v0.1.0 for {base_branch}", context.gitea.repo);
     let opened_prs = context.opened_release_prs().await;
     assert_eq!(opened_prs.len(), 1);
     assert_eq!(opened_prs[0].title, expected_title);
@@ -720,6 +727,8 @@ Changes:
         opened_prs[0].body.as_ref().unwrap().trim(),
         format!(
             r"
+Target branch: {base_branch}
+
 ### [0.1.0](https://localhost:3000/{username}/{package}/releases/tag/v0.1.0) - {today}
 
 Package: {package} 0.1.0 -> 0.1.0
