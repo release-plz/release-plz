@@ -376,6 +376,49 @@ async fn release_dry_run_fails_like_release_if_cargo_publish_prints_an_error() {
 #[cfg(unix)]
 #[tokio::test]
 #[cfg_attr(not(feature = "docker-tests"), ignore)]
+async fn release_dry_run_does_not_share_the_cli_token_between_registries() {
+    let context = TestContext::new().await;
+    let cargo_dir = fake_cargo(
+        r#"#!/bin/sh
+if [ "$1" = publish ]; then
+    [ "$CARGO_REGISTRIES_TEST_REGISTRY_TOKEN" = "$EXPECTED_TOKEN" ] || exit 1
+    [ -z "$CARGO_REGISTRIES_TEST_REGISTRY_SPARSE_TOKEN" ] || exit 1
+fi
+exec "$REAL_CARGO" "$@"
+"#,
+    );
+    let dry_run = |expected_token: &str| {
+        let mut command = context.release_command_without_registry();
+        command
+            .args(["--dry-run", "--token", "cli-token"])
+            .env("CARGO", cargo_dir.path().join("cargo"))
+            .env("REAL_CARGO", env!("CARGO"))
+            .env("CARGO_HOME", cargo_dir.path())
+            .env_remove("CARGO_REGISTRIES_TEST_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_TEST_REGISTRY_SPARSE_TOKEN")
+            .env("EXPECTED_TOKEN", expected_token);
+        command
+    };
+
+    // The test registry is the only destination, so it can use the CLI token.
+    dry_run("cli-token").assert().success();
+
+    set_publish_registries(
+        &context,
+        &context.gitea.repo,
+        &[TEST_REGISTRY, TEST_SPARSE_REGISTRY],
+    );
+    context.push_all_changes("publish to two registries");
+    dry_run("").assert().success();
+    dry_run("cli-token")
+        .args(["--registry", TEST_REGISTRY])
+        .assert()
+        .success();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore)]
 async fn release_dry_run_checks_dev_dependency_cycles_individually() {
     // `lib` depends on `macros`, which dev-depends on `lib` to test it, like a crate and its
     // proc-macro crate.

@@ -6,6 +6,7 @@ use cargo_metadata::{
     camino::{Utf8Path, Utf8PathBuf},
     semver::Version,
 };
+use secrecy::SecretString;
 use tracing::{info, warn};
 
 use super::{PublishOptions, ReleaseRequest, is_publish_successful, run_cargo_publish};
@@ -28,6 +29,7 @@ struct PublishBatch {
     /// Don't resolve [`None`] to the registry Cargo selects: Cargo behaves differently
     /// without `--registry`, e.g. it refuses to publish if crates.io is source-replaced.
     registry: Option<String>,
+    token: Option<SecretString>,
     /// Cargo applies these options to every selected package, so only packages
     /// with equal options share a batch.
     options: PublishOptions,
@@ -44,6 +46,7 @@ impl PublishBatches {
         &mut self,
         package: &Package,
         registry: Option<String>,
+        token: Option<SecretString>,
         input: &ReleaseRequest,
     ) {
         let options = PublishOptions::new(input, &package.name);
@@ -62,6 +65,7 @@ impl PublishBatches {
         } else {
             self.batches.push(PublishBatch {
                 registry,
+                token,
                 options,
                 manifest_path: package.manifest_path.clone(),
                 packages: vec![package.name.to_string()],
@@ -130,15 +134,13 @@ impl PublishBatch {
 
     /// Run `cargo publish --dry-run` for `packages` of this batch.
     fn dry_run(&self, input: &ReleaseRequest, packages: &[String]) -> anyhow::Result<CmdOutput> {
-        let registry = self.registry.as_deref();
-        let token = input.find_registry_token(registry)?;
         run_cargo_publish(
             input,
             &self.manifest_path,
             packages,
             &self.options,
-            registry,
-            token.as_ref(),
+            self.registry.as_deref(),
+            self.token.as_ref(),
         )
         .context("failed to run cargo publish --dry-run")
     }

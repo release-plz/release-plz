@@ -220,6 +220,25 @@ impl ReleaseRequest {
         cargo_utils::registry_token(registry)
     }
 
+    /// Without `--registry`, only fall back to `--token` for a named registry if
+    /// every package being published targets it alone. Otherwise the token is
+    /// for crates.io and must not be sent to another registry.
+    fn fallback_token_registry<'a>(&self, packages: &[&'a Package]) -> Option<&'a str> {
+        self.token.as_ref()?;
+        let mut registries = packages
+            .iter()
+            .filter(|package| self.is_publish_enabled(&package.name))
+            .map(|package| package.publish.as_deref());
+        let first = registries.next()?;
+        if let Some([name]) = first
+            && registries.all(|registry| registry == first)
+        {
+            Some(name)
+        } else {
+            Some("crates-io")
+        }
+    }
+
     fn validate_git_release_options(&self) -> anyhow::Result<()> {
         let Some(git_release) = &self.git_release else {
             return Ok(());
@@ -623,6 +642,7 @@ async fn release_packages(
     let mut package_releases: Vec<PackageRelease> = vec![];
     let mut context = ReleaseContext {
         git_client,
+        fallback_token_registry: input.fallback_token_registry(&packages),
         pr_authors: HashMap::new(),
         trusted_publishing_client: None,
         dry_run_batches: input.dry_run.then(dry_run::PublishBatches::default),
@@ -651,6 +671,7 @@ async fn release_packages(
 /// State shared by packages within a single release invocation.
 struct ReleaseContext<'a> {
     git_client: &'a GitClient,
+    fallback_token_registry: Option<&'a str>,
     /// PR author usernames by PR number.
     pr_authors: HashMap<u64, String>,
     /// The same trusted publishing token can be used for all packages.
@@ -726,8 +747,13 @@ async fn release_package_if_needed(
                 info!("{} {}: already published", package.name, package.version);
                 continue;
             }
+            let token = if registry.name.as_deref() == context.fallback_token_registry {
+                token.or_else(|| input.token.clone())
+            } else {
+                token
+            };
             if let Some(batches) = &mut context.dry_run_batches {
-                batches.add(package, registry.name, input);
+                batches.add(package, registry.name, token, input);
                 log_dry_run_info(input, &release_info);
                 continue;
             }
@@ -1212,7 +1238,6 @@ fn run_cargo_publish(
         args.push(registry);
     }
     let token_env_var = cargo_registry_token_env_var(registry)?;
-    let token = token.or(input.token.as_ref());
     if token.is_none() {
         verify_ci_cargo_registry_token(&token_env_var)?;
     }
