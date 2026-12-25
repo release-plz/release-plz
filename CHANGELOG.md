@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.3...release-plz-v0.5.0) - 2026-12-03
+
+### Added
+
+- add `semver_check_features` config ([#3353](https://github.com/release-plz/release-plz/pull/3353))
+- [**breaking**] check publish features with cargo-semver-checks ([#3333](https://github.com/release-plz/release-plz/pull/3333))
+
+### Fixed
+
+- *(cargo_utils)* preserve pre-release tag in partial version requirements ([#3347](https://github.com/release-plz/release-plz/pull/3347))
+
+### Other
+
+- enable the workspace pedantic Clippy lint group ([#3334](https://github.com/release-plz/release-plz/pull/3334))
+- don't inherit cargo build.warnings in integration tests ([#3330](https://github.com/release-plz/release-plz/pull/3330))
+- *(deps)* update cargo to 0.101.0 ([#3332](https://github.com/release-plz/release-plz/pull/3332))
+
+## [0.4.3](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.2...release-plz-v0.4.3) - 2026-11-02
+
+### Other
+
+- update Cargo.lock dependencies
+
+## [0.4.2](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.1...release-plz-v0.4.2) - 2026-10-26
+
+### Fixed
+
+- *(release)* only reject an explicit publish = true for unpublishable packages ([#3280](https://github.com/release-plz/release-plz/pull/3280))
+- *(update)* ignore dev-dependency changes in Cargo.toml ([#3290](https://github.com/release-plz/release-plz/pull/3290))
+
+### Other
+
+- *(set-version)* [**breaking**] remove the never-set VersionChange::changelog_path ([#3268](https://github.com/release-plz/release-plz/pull/3268))
+
 ## [0.4.1](https://github.com/release-plz/release-plz/compare/release-plz-v0.4.0...release-plz-v0.4.1) - 2026-10-24
 
 ### Fixed

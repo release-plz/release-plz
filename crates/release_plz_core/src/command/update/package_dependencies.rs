@@ -124,7 +124,10 @@ fn should_update_dependency(
     let Some(old_req) = dep.get("version") else {
         return Ok(include_versionless && kind != DepKind::Development);
     };
-    let old_req = old_req.as_str().unwrap_or("*");
+    // Cargo rejects requirements that aren't strings.
+    let Some(old_req) = old_req.as_str() else {
+        return Ok(false);
+    };
     let should_update_dep = cargo_utils::upgrade_requirement(old_req, next_ver)?.is_some();
     Ok(should_update_dep)
 }
@@ -208,7 +211,7 @@ mod tests {
                     // Only a versionless dev-only declaration of the updated package
                     // leaves the root package alone.
                     let root_app_updated =
-                        !dependency.is_empty() && !(dev_only && version.is_empty());
+                        !(dependency.is_empty() || dev_only && version.is_empty());
                     let expected = if name == "consumer" || root_app_updated {
                         vec!["support"]
                     } else {
