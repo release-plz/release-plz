@@ -76,19 +76,19 @@
 
 /* Bluesky and Mastodon icons from https://simpleicons.org/ */
 .footer__link-item--bluesky {
-  --social-icon: url("/img/social/bluesky.svg");
+  --social-icon: url("./icons/bluesky.svg");
 }
 
 .footer__link-item--linkedin {
-  --social-icon: url("/img/social/linkedin.svg");
+  --social-icon: url("./icons/linkedin.svg");
 }
 
 .footer__link-item--x {
-  --social-icon: url("/img/social/x.svg");
+  --social-icon: url("./icons/x.svg");
 }
 
 .footer__link-item--mastodon {
-  --social-icon: url("/img/social/mastodon.svg");
+  --social-icon: url("./icons/mastodon.svg");
 }
 
 .indexCtasGitHubButtonWrapper {
