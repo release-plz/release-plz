@@ -103,6 +103,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -o pipefail
           # Only close generated PRs for this branch and the default prefix.
           gh pr list --state open --base "$GITHUB_REF_NAME" \
             --json number,headRefName,isCrossRepository \

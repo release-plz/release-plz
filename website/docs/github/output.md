@@ -8,8 +8,7 @@ When the action runs with `command: release-pr`, it outputs the following proper
 - `pr`: The release PR opened by release-plz.
   It's a JSON object with the following properties:
   - `head_branch`: The name of the branch where the changes are implemented.
-  - `base_branch`: The name of the branch the changes are pulled into.
-    It is the default branch of the repository. E.g. `main`.
+  - `base_branch`: The target branch of the release PR, for example `main` or `v0.4.x`.
   - `html_url`: The URL of the PR.
   - `number`: The number of the PR.
   - `releases`: Array of packages edited in the PR.

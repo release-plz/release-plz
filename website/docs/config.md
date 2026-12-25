@@ -788,6 +788,8 @@ release_always = false
 :::info
 On Gitea, this requires a server that supports looking up the merged PR for a commit
 via `/repos/{owner}/{repo}/commits/{sha}/pull`.
+When `release_always = false`, keep the release PR branch until `release` has run.
+After you delete the branch, Gitea may no longer return its original name.
 :::
 
 #### The `release_commits` field
