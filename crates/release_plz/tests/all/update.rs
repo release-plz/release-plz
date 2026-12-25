@@ -267,6 +267,31 @@ fn update_workspace_without_publishable_packages() {
 }
 
 #[test]
+fn update_bumps_version_whose_build_metadata_changed_since_release() {
+    let (temp_dir, repo) = released_workspace(
+        &[("one", "version.workspace = true\n")],
+        "\n[workspace.package]\nversion = \"0.2.0+sdk-1.4.363\"\n",
+        "[workspace]\nsemver_check = false\n",
+    );
+    // Only the build metadata changes, so `0.2.0` is still the published version.
+    set_workspace_version(&repo, "0.2.0+sdk-1.4.363", "0.2.0+sdk-1.4.370");
+    change_package(&repo, "one", "fix: update one");
+
+    let summary = run_workspace_update(&temp_dir, &repo, None);
+
+    assert_locked_versions(repo.directory(), &[("one", "0.2.1+sdk-1.4.370")]);
+    assert!(
+        summary.contains("`one`: 0.2.0+sdk-1.4.363 -> 0.2.1+sdk-1.4.370"),
+        "{summary}"
+    );
+    let changelog = fs_err::read_to_string(repo.directory().join("one/CHANGELOG.md")).unwrap();
+    assert!(
+        changelog.contains("/compare/v0.2.0+sdk-1.4.363...v0.2.1+sdk-1.4.370"),
+        "{changelog}"
+    );
+}
+
+#[test]
 fn update_ignores_inherited_dev_dependency_requirement_changes() {
     for (kind, released) in [
         ("dev-dependencies", false),
@@ -1138,12 +1163,7 @@ fn shared_changelog_previous_version_of_bumped_package_is_its_registry_version()
         ),
     );
     // Bump the workspace version, but only publish `published` at 1.1.0.
-    let path = repo.directory().join("Cargo.toml");
-    let manifest = fs_err::read_to_string(&path).unwrap();
-    fs_err::write(path, manifest.replace("1.0.0", "1.1.0")).unwrap();
-    generate_lockfile(repo.directory());
-    repo.add_all_and_commit("chore: bump workspace version")
-        .unwrap();
+    set_workspace_version(&repo, "1.0.0", "1.1.0");
     repo.tag_lightweight("published-v1.1.0").unwrap();
     let registry_dir = temp_dir.path().join("registry");
     let path = registry_dir.join("published/Cargo.toml");
@@ -1369,6 +1389,16 @@ fn dependency_updates_respect_pre_bumped_workspace_versions_with_release_commits
     );
 }
 
+#[test]
+fn dependency_updates_bump_workspace_versions_whose_build_metadata_changed() {
+    update_workspace_version_consumer(
+        "",
+        "0.2.0+sdk-1.4.363",
+        Some("0.2.0+sdk-1.4.370"),
+        "0.2.1+sdk-1.4.370",
+    );
+}
+
 /// Releases `support` in a workspace published at `published_version`, whose
 /// `consumer` depends on `support` and inherits the workspace version, which is
 /// manually set to `bumped_version` after the release, if any.
@@ -1390,12 +1420,7 @@ fn update_workspace_version_consumer(
         &format!("[workspace]\nsemver_check = false\n{release_plz_toml}"),
     );
     if let Some(bumped_version) = bumped_version {
-        let path = repo.directory().join("Cargo.toml");
-        let manifest = fs_err::read_to_string(&path).unwrap();
-        fs_err::write(path, manifest.replace(published_version, bumped_version)).unwrap();
-        generate_lockfile(repo.directory());
-        repo.add_all_and_commit("chore: bump workspace version")
-            .unwrap();
+        set_workspace_version(&repo, published_version, bumped_version);
     }
     change_package(&repo, "support", "feat: update support");
 
@@ -1443,6 +1468,17 @@ fn released_workspace(
             .unwrap();
     }
     (temp_dir, repo)
+}
+
+/// Changes the workspace version in the root `Cargo.toml` of `repo` from `from`
+/// to `to`, and commits the change.
+fn set_workspace_version(repo: &Repo, from: &str, to: &str) {
+    let path = repo.directory().join("Cargo.toml");
+    let manifest = fs_err::read_to_string(&path).unwrap();
+    fs_err::write(path, manifest.replace(from, to)).unwrap();
+    generate_lockfile(repo.directory());
+    repo.add_all_and_commit("chore: bump workspace version")
+        .unwrap();
 }
 
 /// Creates a `project` workspace with its git repository and a matching `registry`
