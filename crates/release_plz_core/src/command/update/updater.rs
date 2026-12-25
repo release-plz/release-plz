@@ -731,7 +731,7 @@ impl Updater<'_> {
         }
         self.get_package_diff(
             package,
-            registry_package,
+            registry_packages,
             repository,
             head,
             tag_commit.as_deref(),
@@ -744,7 +744,7 @@ impl Updater<'_> {
     fn get_package_diff(
         &self,
         package: &Package,
-        registry_package: Option<&RegistryPackage>,
+        registry_packages: &PackagesCollection,
         repository: &Repo,
         head: &str,
         tag_commit: Option<&str>,
@@ -755,7 +755,8 @@ impl Updater<'_> {
         let package_path = package_path.as_path();
         let released_package_files = PackageFiles::default();
         // The released package, paired with the path of its extracted sources.
-        let released = registry_package
+        let released = registry_packages
+            .get_registry_package(&package.name)
             .map(|p| p.package.package_path().map(|path| (p, path)))
             .transpose()?;
         // A workspace-only version bump may have no commits in this package's
@@ -787,6 +788,8 @@ impl Updater<'_> {
         let checked_out_history = !graph.is_empty();
         let mut retained_changes = history::RetainedChanges::new(repository, head, &graph, &paths)?;
         let mut checkout_package_files = history::CheckoutPackageFiles::new(repository, &graph);
+        let config = self.req.get_package_config(&package.name);
+        let dependency_releases = (!config.generic.dependent_update).then_some(registry_packages);
         for (index, commit) in graph.iter().enumerate() {
             let current_commit_hash = commit.id.as_str();
             // Stop lineages that have reached an equal snapshot. Still inspect
@@ -803,6 +806,9 @@ impl Updater<'_> {
             // Equality and changed-file checks inspect the same snapshot.
             let local_package_files = checkout_package_files.files_at(index);
             if let Some((released_package, released_path)) = released {
+                let updated_manifest = dependency_releases.and_then(|packages| {
+                    manifest_at_dependency_release(released_package, packages, current_commit_hash)
+                });
                 let are_packages_equal = check_package_equality(
                     package,
                     package_path,
@@ -810,6 +816,7 @@ impl Updater<'_> {
                     released_path,
                     local_package_files,
                     &released_package_files,
+                    updated_manifest.as_deref(),
                 )
                 .with_context(|| {
                     format!(
@@ -974,6 +981,51 @@ fn set_registry_version(package: &Package, released_version: &Version, diff: &mu
     }
 }
 
+/// A Git-only package that skipped a dependent release still had its path
+/// requirements updated. At a dependency's release commit, replay those edits
+/// on the last tagged manifest so that only the exact generated change is ignored.
+fn manifest_at_dependency_release(
+    released: &RegistryPackage,
+    registry_packages: &PackagesCollection,
+    commit: &str,
+) -> Option<String> {
+    let previous = released.released_workspace()?;
+    let dependencies = released
+        .package
+        .dependencies
+        .iter()
+        .filter(|dep| dep.path.is_some());
+    let release = dependencies
+        .clone()
+        .filter_map(|dep| {
+            registry_packages
+                .get_registry_package(&dep.name)?
+                .released_workspace()
+        })
+        .find(|workspace| workspace.commit == commit)?;
+
+    let mut manifest = LocalManifest::try_new(&released.package.manifest_path).ok()?;
+    let mut changed = false;
+    for dep in dependencies {
+        let (Ok(old), Ok(new)) = (
+            cargo_utils::workspace_package(&previous.metadata, &dep.name),
+            cargo_utils::workspace_package(&release.metadata, &dep.name),
+        ) else {
+            continue;
+        };
+        if new.version > old.version {
+            changed |= super::update_requirements(
+                &mut manifest,
+                &new.version,
+                &dep.name,
+                &old.canonical_path().ok()?,
+            )
+            .ok()?;
+        }
+    }
+    changed.then(|| manifest.to_string())
+}
+
 /// Whether the current checkout equals the released package, README included.
 fn check_package_equality(
     package: &Package,
@@ -982,12 +1034,14 @@ fn check_package_equality(
     registry_package_path: &Utf8Path,
     local_package_files: &PackageFiles,
     released_package_files: &PackageFiles,
+    updated_manifest: Option<&str>,
 ) -> anyhow::Result<bool> {
     let packages_equal = crate::package_compare::are_packages_equal_cached(
         package_path,
         registry_package_path,
         local_package_files,
         released_package_files,
+        updated_manifest,
     )
     .context("cannot compare packages");
     // Most historical snapshots already differ in their packaged files.

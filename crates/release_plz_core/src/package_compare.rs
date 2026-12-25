@@ -75,22 +75,30 @@ pub fn are_packages_equal(
         registry_package,
         &PackageFiles::default(),
         &PackageFiles::default(),
+        None,
     )
 }
 
 /// Same as [`are_packages_equal`], reusing file lists for the current snapshot
 /// and the released package across the commits of a single history walk.
+/// A manifest with just the expected local requirement updates also counts as equal.
 pub(crate) fn are_packages_equal_cached(
     local_package: &Utf8Path,
     registry_package: &Utf8Path,
     local_package_files: &PackageFiles,
     released_package_files: &PackageFiles,
+    updated_manifest: Option<&str>,
 ) -> anyhow::Result<bool> {
     debug!(
         "compare local package {:?} with registry package {:?}",
         local_package, registry_package
     );
-    if !are_cargo_toml_equal(local_package, registry_package) {
+    if !are_cargo_toml_equal(local_package, registry_package)
+        && !updated_manifest.is_some_and(|expected| {
+            fs_err::read_to_string(local_package.join(CARGO_TOML))
+                .is_ok_and(|manifest| manifest == expected)
+        })
+    {
         debug!("Cargo.toml is different");
         return Ok(false);
     }
@@ -622,8 +630,14 @@ mod tests {
         let local_files = PackageFiles::default();
         let registry_files = PackageFiles::default();
         let equal = || {
-            are_packages_equal_cached(local.path(), registry.path(), &local_files, &registry_files)
-                .unwrap()
+            are_packages_equal_cached(
+                local.path(),
+                registry.path(),
+                &local_files,
+                &registry_files,
+                None,
+            )
+            .unwrap()
         };
         assert!(equal());
 

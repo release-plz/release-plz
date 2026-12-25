@@ -1085,15 +1085,12 @@ fn private_cascade_preserves_requirements_and_explicit_releases() {
         "[workspace]\ngit_only = true\nsemver_check = false\ndependent_update = false\n[[package]]\nname = \"binary\"\ndependent_update = true\n",
     );
     change_package(&repo, "base", "feat: change base");
-    let output = release_plz_cmd(&temp.path().join("target"))
+    let mut update = release_plz_cmd(&temp.path().join("target"));
+    update
         .current_dir(repo.directory())
         .arg("update")
-        .env("CARGO_NET_OFFLINE", "true")
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
+        .env("CARGO_NET_OFFLINE", "true");
+    let output = update.assert().success().get_output().stdout.clone();
     let summary = String::from_utf8(output).unwrap();
     assert_locked_versions(
         repo.directory(),
@@ -1121,6 +1118,28 @@ fn private_cascade_preserves_requirements_and_explicit_releases() {
             "{summary}"
         );
     }
+
+    // The rewritten requirement is still a diff against internal-v1.0.0.
+    // It must not cause a delayed release on the next run.
+    repo.add_all_and_commit("chore: release").unwrap();
+    for tag in ["base-v1.1.0", "sibling-v1.1.0", "binary-v1.0.1"] {
+        repo.tag_lightweight(tag).unwrap();
+    }
+    update.assert().success();
+    repo.is_clean().unwrap();
+
+    // A real edit to the same dependency must still count.
+    let path = repo.directory().join("internal/Cargo.toml");
+    let manifest = fs_err::read_to_string(&path).unwrap();
+    fs_err::write(
+        path,
+        manifest.replace("base = {", "base = { default-features = false,"),
+    )
+    .unwrap();
+    repo.add_all_and_commit("fix: disable default features")
+        .unwrap();
+    update.assert().success();
+    assert_locked_versions(repo.directory(), &[("internal", "1.0.1")]);
 }
 
 #[test]
