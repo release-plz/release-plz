@@ -52,7 +52,7 @@ jobs:
       - ...
       - name: Run release-plz
 # highlight-next-line
-        uses: release-plz/action@1528104d2ca23787631a1c1f022abb64b34c1e11 # v0.5.128
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
 
 ```
 
@@ -61,9 +61,10 @@ This is the same approach used in the crates.io
 
 :::tip
 
-Use [Renovate](https://docs.renovatebot.com/) or [Dependabot](https://docs.github.com/en/code-security/dependabot/dependabot-version-updates)
-to keep the pinned action version up to date automatically.
-Both tools can detect pinned GitHub Action commits and open PRs when new versions are released.
+Keep the version comment after the commit hash in your GitHub Actions workflow.
+Configure [Renovate](https://docs.renovatebot.com/modules/manager/github-actions/#digest-pinning-and-updating)
+or [Dependabot](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/auto-update-actions)
+to open pull requests when new versions are available. Review the changes before merging.
 
 :::
 
