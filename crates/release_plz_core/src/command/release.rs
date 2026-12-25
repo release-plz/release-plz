@@ -26,6 +26,7 @@ use crate::{
     changelog_parser,
     git::forge::GitClient,
     next_ver::takes_part_in_release,
+    pr::{release_branch_prefix, validate_branch_prefix},
     pr_parser::{Pr, prs_from_text},
 };
 
@@ -555,6 +556,7 @@ pub struct PackageRelease {
 #[instrument(skip(input))]
 pub async fn release(input: &ReleaseRequest) -> anyhow::Result<Option<Release>> {
     // Reject unsupported configuration before checkout, registry publication or tag creation.
+    validate_branch_prefix(&input.branch_prefix)?;
     input.validate_git_release_options()?;
     let overrides = input.packages_config.overridden_packages();
     let project = Project::new(
@@ -768,9 +770,17 @@ async fn should_release(
 ) -> anyhow::Result<ShouldRelease> {
     let last_commit = repo.current_commit_hash()?;
     let prs = git_client.associated_prs(&last_commit).await?;
-    let associated_release_pr = prs
-        .iter()
-        .find(|pr| pr.branch().starts_with(&input.branch_prefix));
+    let detached = repo.is_head_detached()?;
+    let associated_release_pr = prs.iter().find(|pr| {
+        // A manually named branch such as release-plz-fix-ci can still trigger a release.
+        // Generated branches, however, must match the complete configured prefix.
+        pr.is_same_repo()
+            && (detached || pr.base.ref_field == repo.original_branch())
+            && match release_branch_prefix(pr.branch()) {
+                Some(prefix) => prefix == input.branch_prefix,
+                None => pr.branch().starts_with(&input.branch_prefix),
+            }
+    });
 
     match associated_release_pr {
         Some(pr) => {
@@ -1355,13 +1365,14 @@ mod tests {
         (temporary, repo, request)
     }
 
-    async fn mock_release_pr(server: &MockServer, head: &str, pr_commit: Option<&str>) {
+    async fn mock_release_pr(server: &MockServer, head: &str, pr_commit: Option<(&str, &str)>) {
         let prs = match pr_commit {
-            Some(commit) => json!([{
+            Some((base, commit)) => json!([{
                 "number": 1,
                 "user": {"id": 1, "login": "release-plz"},
                 "html_url": "https://github.com/owner/repo/pull/1",
-                "head": {"ref": "release-plz-test", "sha": commit},
+                "head": {"ref": "release-plz-fix-ci", "sha": commit, "repo": {"id": 1}},
+                "base": {"ref": base, "sha": head, "repo": {"id": 1}},
                 "title": "chore: release",
                 "labels": [],
             }]),
@@ -1373,7 +1384,7 @@ mod tests {
             .expect(1)
             .mount(server)
             .await;
-        if let Some(commit) = pr_commit {
+        if let Some((_, commit)) = pr_commit {
             Mock::given(method("GET"))
                 .and(path("/repos/owner/repo/pulls/1/commits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"sha": commit}])))
@@ -1422,6 +1433,7 @@ mod tests {
             "user": {"id": 1, "login": username},
             "html_url": format!("https://github.com/owner/repo/pull/{pr_number}"),
             "head": {"ref": "fix", "sha": "commit"},
+            "base": {"ref": "main", "sha": "base"},
             "title": "fix: bug",
             "labels": [],
         }))
@@ -1605,7 +1617,12 @@ mod tests {
                 let head = repo.current_commit_hash().unwrap();
                 let branch = repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
                 let refs = repo.git(&["show-ref"]).unwrap();
-                mock_release_pr(&server, &head, Some(&prepared_commit)).await;
+                mock_release_pr(
+                    &server,
+                    &head,
+                    Some((repo.original_branch(), &prepared_commit)),
+                )
+                .await;
                 mock_git_release(&server, &prepared_commit, tag_status).await;
 
                 let outcome = release(&request.with_release_always(false)).await;
@@ -1659,7 +1676,7 @@ mod tests {
             };
             repo.git(&["checkout", "--detach", &head]).unwrap();
             let refs = repo.git(&["show-ref"]).unwrap();
-            mock_release_pr(&server, &head, Some(&pr_commit)).await;
+            mock_release_pr(&server, &head, Some((repo.original_branch(), &pr_commit))).await;
             mock_git_release(&server, &head, 201).await;
 
             let outcome = release(&request.with_release_always(false)).await.unwrap();

@@ -2,7 +2,7 @@ use crate::{
     PackagesUpdate, ReleaseInfo,
     tera::{PACKAGE_VAR, RELEASES_VAR, VERSION_VAR, render_template},
 };
-use chrono::SecondsFormat;
+use chrono::{NaiveDateTime, Utc};
 
 pub const DEFAULT_BRANCH_PREFIX: &str = "release-plz-";
 pub const DEFAULT_PR_BODY_TEMPLATE: &str = r#"
@@ -86,13 +86,32 @@ impl Pr {
     }
 }
 
+const BRANCH_TIMESTAMP: &str = "%Y-%m-%dT%H-%M-%SZ";
+
 fn release_branch(prefix: &str) -> String {
-    let now = chrono::offset::Utc::now();
-    // Convert to a string of format "2018-01-26T18:30:09Z".
-    let now = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    // ':' is not a valid character for a branch name.
-    let now = now.replace(':', "-");
-    format!("{prefix}{now}")
+    format!("{prefix}{}", Utc::now().format(BRANCH_TIMESTAMP))
+}
+
+pub(crate) fn validate_branch_prefix(prefix: &str) -> anyhow::Result<()> {
+    // Validate the complete ref so prefixes ending in '/' work. Git push interprets
+    // a leading '+' as a force flag, and GitHub ref URLs interpret '#' and '%'.
+    anyhow::ensure!(
+        !prefix.is_empty()
+            && !prefix.starts_with(['-', '+'])
+            && !prefix.contains(['#', '%'])
+            && !prefix.contains(char::is_whitespace)
+            && git2::Reference::is_valid_name(&format!("refs/heads/{}", release_branch(prefix))),
+        "invalid pr_branch_prefix (RELEASE_PLZ_PR_BRANCH_PREFIX): expected a non-empty prefix that forms a valid Git branch without whitespace, #, %, or a leading - or +"
+    );
+    Ok(())
+}
+
+/// Recover the exact prefix, even when another prefix starts with the same text.
+pub(crate) fn release_branch_prefix(branch: &str) -> Option<&str> {
+    let split = branch.len().checked_sub("2018-01-26T18-30-09Z".len())?;
+    let (prefix, timestamp) = branch.split_at_checked(split)?;
+    let date = NaiveDateTime::parse_from_str(timestamp, BRANCH_TIMESTAMP).ok()?;
+    (date.format(BRANCH_TIMESTAMP).to_string() == timestamp).then_some(prefix)
 }
 
 fn pr_title(

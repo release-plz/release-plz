@@ -2,7 +2,7 @@ use crate::git::{gitea_client::Gitea, gitlab_client::GitLab, gitlab_graphql};
 use crate::{GitHub, GitReleaseInfo};
 use std::collections::{HashMap, HashSet};
 
-use crate::pr::Pr;
+use crate::pr::{Pr, release_branch_prefix};
 use crate::response_ext::ResponseExt;
 use anyhow::Context;
 use reqwest::header::HeaderMap;
@@ -124,6 +124,17 @@ pub struct GitPr {
 
 /// Pull request.
 impl GitPr {
+    pub(crate) fn is_same_repo(&self) -> bool {
+        // A fork can use any branch name, even the exact name of a release branch.
+        matches!((&self.head.repo, &self.base.repo), (Some(head), Some(base)) if head.id != 0 && head.id == base.id)
+    }
+
+    pub(crate) fn is_release_pr(&self, base: &str, prefix: &str) -> bool {
+        self.is_same_repo()
+            && self.base.ref_field == base
+            && release_branch_prefix(self.branch()) == Some(prefix)
+    }
+
     #[must_use]
     pub fn branch(&self) -> &str {
         self.head.ref_field.as_str()
@@ -163,10 +174,12 @@ impl From<GitLabMr> for GitPr {
             head: Commit {
                 ref_field: value.source_branch,
                 sha: value.sha,
+                repo: value.source_project_id.map(|id| PrRepo { id }),
             },
             base: Commit {
                 ref_field: value.target_branch,
                 sha: String::new(),
+                repo: value.target_project_id.map(|id| PrRepo { id }),
             },
             title: value.title,
             body,
@@ -188,6 +201,8 @@ pub struct GitLabMr {
     pub sha: String,
     pub source_branch: String,
     pub target_branch: String,
+    pub source_project_id: Option<u64>,
+    pub target_project_id: Option<u64>,
     pub title: String,
     pub description: String,
     pub labels: Vec<String>,
@@ -214,6 +229,8 @@ impl From<GitPr> for GitLabMr {
             sha: value.head.sha,
             source_branch: value.head.ref_field,
             target_branch: value.base.ref_field,
+            source_project_id: value.head.repo.map(|repo| repo.id),
+            target_project_id: value.base.repo.map(|repo| repo.id),
             title: value.title,
             description: desc,
             labels,
@@ -226,6 +243,12 @@ pub struct Commit {
     #[serde(rename = "ref")]
     pub ref_field: String,
     pub sha: String,
+    pub repo: Option<PrRepo>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct PrRepo {
+    pub id: u64,
 }
 
 /// Representation of a remote contributor.
@@ -1170,6 +1193,31 @@ pub fn contributors_from_commits(commits: &[PrCommit], forge: ForgeType) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gitlab_release_pr_requires_the_same_project_and_target() {
+        let mut mr: GitLabMr = serde_json::from_value(json!({
+            "author": {"id": 2, "username": "bot"},
+            "iid": 1,
+            "web_url": "https://gitlab.com/group/repo/-/merge_requests/1",
+            "sha": "commit",
+            "source_branch": "ci-2024-01-01T00-00-00Z",
+            "target_branch": "stable",
+            "source_project_id": 42,
+            "target_project_id": 42,
+            "title": "chore: release",
+            "description": "",
+            "labels": []
+        }))
+        .unwrap();
+        let pr = GitPr::from(mr.clone());
+        assert!(pr.is_release_pr("stable", "ci-"));
+        assert!(!pr.is_release_pr("main", "ci-"));
+        for project in [None, Some(99)] {
+            mr.source_project_id = project;
+            assert!(!GitPr::from(mr.clone()).is_release_pr("stable", "ci-"));
+        }
+    }
 
     fn release_info(generate_release_notes: Option<bool>) -> GitReleaseInfo {
         GitReleaseInfo {

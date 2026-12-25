@@ -584,9 +584,28 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 
 #### The `pr_branch_prefix` field
 
-Prefix for the release PR branch. By default, it's set to: `release-plz-`
+The release PR branch name is the prefix (default `release-plz-`) followed by a UTC
+timestamp, for example `release-plz-2024-05-01T20-38-05Z`.
 
-release-plz only manages release PRs whose branch starts with this prefix.
+Set `RELEASE_PLZ_PR_BRANCH_PREFIX` to override this field for `release-pr` and `release`.
+Use the same value for both commands. For example, on a maintenance branch you can run
+
+```sh
+export RELEASE_PLZ_PR_BRANCH_PREFIX=release-plz-v0.4-
+release-plz release-pr
+# After merging the PR and checking out the merge commit
+release-plz release
+```
+
+The prefix must be nonempty and form a valid Git branch name with the timestamp.
+It cannot contain whitespace, `#` or `%`, or start with `-` or `+`. A trailing `/` is allowed.
+
+`release-pr` updates or closes only PRs in the same repository that target the current
+branch and use the exact prefix followed by the timestamp. It leaves manually named PRs,
+forks and branches shared by PRs targeting different branches alone.
+Use distinct prefixes for simultaneous runs to avoid creating the same branch in the same
+second. The prefix does not select a target branch or change how release-plz finds the
+previous package version.
 
 :::warning
 Before changing the prefix, close the old release PR:
@@ -747,9 +766,11 @@ release = false
   To do this, release-plz checks if the latest commit is
   [associated](https://docs.github.com/en/rest/commits/commits?apiVersion=2022-11-28#list-pull-requests-associated-with-a-commit)
   to a release PR.
-  To determine if a PR is a release-pr, release-plz will check if the branch of the PR starts with
-  `release-plz-`. So if you want to create a PR that should trigger a release
-  (e.g. when you fix the CI), use this branch name format (e.g. `release-plz-fix-ci`).
+  Generated branches must match the exact [PR branch prefix](#the-pr_branch_prefix-field).
+  A manually named branch starting with the prefix (for example `release-plz-fix-ci`)
+  can also trigger a release. Reserve that prefix for releases.
+  The PR must come from the same repository and target the current branch.
+  On a detached HEAD, `release` cannot check the target branch.
   :::
   :::info
   The release pr is opened only when a file of the package is updated.

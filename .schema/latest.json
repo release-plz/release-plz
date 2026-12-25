@@ -731,7 +731,7 @@
         },
         "pr_branch_prefix": {
           "title": "PR Branch Prefix",
-          "description": "Prefix for the PR Branch",
+          "description": "Prefix before the timestamp in release PR branch names. Defaults to `release-plz-`.\nOverride with `RELEASE_PLZ_PR_BRANCH_PREFIX` for both `release-pr` and `release`.",
           "type": [
             "string",
             "null"
@@ -821,7 +821,7 @@
         },
         "release_always": {
           "title": "Release always",
-          "description": "- If true, release-plz release will try to release your packages every time you run it\n  (e.g. on every commit in the main branch). *(Default)*.\n- If false, `release-plz release` will try release your packages only when you merge the\n  release pr.\n  Use this if you want to commit your packages and publish them later.\n  To determine if a pr is a release-pr, release-plz will check if the branch of the PR starts with\n  `release-plz-`. So if you want to create a PR that should trigger a release\n  (e.g. when you fix the CI), use this branch name format (e.g. `release-plz-fix-ci`).",
+          "description": "- If true, release-plz release will try to release your packages every time you run it\n  (e.g. on every commit in the main branch). *(Default)*.\n- If false, `release-plz release` will try release your packages only when you merge the\n  release pr.\n  Use this if you want to commit your packages and publish them later.\n  Generated PRs must match `pr_branch_prefix` exactly. Manually named branches starting\n  with that prefix (e.g. `release-plz-fix-ci`) can also trigger a release.",
           "type": [
             "boolean",
             "null"

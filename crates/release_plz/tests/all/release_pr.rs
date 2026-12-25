@@ -1,12 +1,12 @@
 use crate::helpers::{
     TEST_REGISTRY, assert_cargo_semver_checks_is_installed, assert_locked_versions,
-    cmd::cargo_cmd,
+    cmd::{cargo_cmd, release_plz_cmd},
     package::{PackageType, TestPackage},
     release_pr_stdout, release_stdout,
     test_context::TestContext,
     today,
 };
-use cargo_metadata::semver::Version;
+use cargo_metadata::{camino::Utf8Path, semver::Version};
 use cargo_utils::{CARGO_TOML, LocalManifest, cargo_registries_token_env_var_name};
 
 /// Tag a git-only workspace at 1.0.0, with package manifests that can inherit
@@ -637,6 +637,116 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 
     let opened_prs = context.opened_release_prs().await;
     assert_eq!(opened_prs.len(), 0);
+}
+
+#[test]
+fn invalid_pr_branch_prefix_override_is_rejected() {
+    let fixture = Utf8Path::new("../../tests/fixtures/set-version-in-package");
+    let temp_dir = release_plz_core::copy_to_temp_dir(fixture).unwrap();
+    let project = temp_dir.path().join("set-version-in-package");
+    git_cmd::Repo::init(&project)
+        .add_all_and_commit("initial package")
+        .unwrap();
+    for command in ["release-pr", "release"] {
+        for prefix in ["", " ", "bad..ref", "-option"] {
+            let output = release_plz_cmd(&temp_dir.path().join("target"))
+                .current_dir(&project)
+                .args([
+                    command,
+                    "--git-token",
+                    "test",
+                    "--repo-url",
+                    "https://github.com/test/project",
+                ])
+                .env("RELEASE_PLZ_PR_BRANCH_PREFIX", prefix)
+                .assert()
+                .failure();
+            let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+            assert!(stderr.contains("RELEASE_PLZ_PR_BRANCH_PREFIX"), "{stderr}");
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_pr_scopes_updates_to_the_target_and_exact_prefix() {
+    let context = TestContext::new().await;
+    context.write_release_plz_toml("[workspace]\npr_branch_prefix = 'ci-'\n");
+
+    // An existing release branch for main has the same prefix as the backport.
+    fs_err::write(context.repo_dir().join("README.md"), "# Main\n").unwrap();
+    context
+        .push_to_pr("chore: release", "ci-2024-01-01T00-00-00Z")
+        .await;
+    context.repo.git(&["checkout", "-b", "stable"]).unwrap();
+    context
+        .repo
+        .git(&["push", "-u", "origin", "stable"])
+        .unwrap();
+
+    // A different release on stable uses a longer prefix that starts with ci-.
+    context
+        .release_pr_command(&context.gitea.token)
+        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-beta-")
+        .assert()
+        .success();
+    let other_prs = context.opened_prs("ci-").await;
+    assert_eq!(other_prs.len(), 2);
+    assert!(
+        other_prs
+            .iter()
+            .any(|pr| pr.base.ref_field == "stable" && pr.branch().starts_with("ci-beta-"))
+    );
+
+    // The configured prefix should select neither of those PRs.
+    context.run_release_pr().success();
+    let prs = context.opened_prs("ci-").await;
+    assert_eq!(prs.len(), 3);
+    let stable = prs
+        .iter()
+        .find(|pr| pr.base.ref_field == "stable" && !pr.branch().starts_with("ci-beta-"))
+        .unwrap();
+
+    fs_err::write(context.repo_dir().join("README.md"), "# Stable\n").unwrap();
+    context.push_all_changes("fix: update stable");
+    context.run_release_pr().success();
+    let updated = context.opened_prs("ci-").await;
+    assert_eq!(updated.len(), 3);
+    for other in other_prs {
+        let pr = updated.iter().find(|pr| pr.number == other.number).unwrap();
+        assert_eq!(pr.head.sha, other.head.sha);
+    }
+    let pr = updated
+        .iter()
+        .find(|pr| pr.number == stable.number)
+        .unwrap();
+    assert!(pr.body.as_ref().unwrap().contains("update stable"));
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_recognizes_the_overridden_pr_branch_prefix() {
+    let context = TestContext::new().await;
+    context.write_release_plz_toml(
+        "[workspace]\npr_branch_prefix = 'ci-'\nrelease_always = false\npublish = false\n",
+    );
+    context
+        .release_pr_command(&context.gitea.token)
+        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-main-")
+        .assert()
+        .success();
+    context.merge_all_prs().await;
+
+    context
+        .run_release()
+        .success()
+        .stdout("{\"releases\":[]}\n");
+    context
+        .release_command()
+        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-main-")
+        .assert()
+        .success()
+        .stdout(release_stdout(&context.gitea.repo, "v0.1.0", "0.1.0"));
 }
 
 #[tokio::test]
@@ -1927,92 +2037,5 @@ async fn release_plz_does_not_release_version_group_without_matching_release_com
     assert!(
         opened_prs.is_empty(),
         "expected no release PR since no commit matches `release_commits`"
-    );
-}
-
-#[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
-async fn release_plz_pr_branch_prefix_env_var_for_multiple_branches() {
-    let context = TestContext::new().await;
-    let crate_name = &context.gitea.repo;
-
-    let lib_file = context.repo_dir().join("src").join("lib.rs");
-
-    // Initial release: publish v0.8.0
-    context.set_package_version(crate_name, &Version::new(0, 8, 0));
-    fs_err::write(&lib_file, "pub fn hello() {}").unwrap();
-    context.run_cargo_check();
-    context.push_all_changes("initial v0.8.0");
-    context.run_release().success();
-
-    // Create v0.8.x maintenance branch from the current state
-    context.repo.git(&["checkout", "-b", "v0.8.x"]).unwrap();
-    context.repo.git(&["push", "origin", "v0.8.x"]).unwrap();
-    context.repo.git(&["checkout", "main"]).unwrap();
-
-    // Make a major change on main (will become 0.9.0)
-    fs_err::write(&lib_file, "pub fn hello_new() {}").unwrap();
-    context.push_all_changes("feat: major feature on main");
-
-    // Switch to v0.8.x and make a maintenance change
-    context.repo.git(&["checkout", "v0.8.x"]).unwrap();
-    fs_err::write(&lib_file, "pub fn hello() {}\npub fn maintenance_fix() {}").unwrap();
-    context
-        .repo
-        .add_all_and_commit("fix: maintenance fix on v0.8.x")
-        .unwrap();
-    context
-        .repo
-        .git(&["push", "--set-upstream", "origin", "v0.8.x"])
-        .unwrap();
-
-    // Run release-pr on v0.8.x branch with a custom prefix
-    context
-        .run_release_pr_with_prefix("release-plz-v0.8.x-")
-        .success();
-
-    // Switch back to main and run release-pr with a different prefix
-    context.repo.git(&["checkout", "main"]).unwrap();
-    context
-        .run_release_pr_with_prefix("release-plz-main-")
-        .success();
-
-    // Verify that two PRs were created with different prefixes
-    let main_prs = context.opened_prs_with_prefix("release-plz-main-").await;
-    let maintenance_prs = context.opened_prs_with_prefix("release-plz-v0.8.x-").await;
-
-    assert_eq!(main_prs.len(), 1, "Expected 1 PR for main branch");
-    assert_eq!(maintenance_prs.len(), 1, "Expected 1 PR for v0.8.x branch");
-
-    // Verify PRs target the correct base branches
-    assert_eq!(main_prs[0].base.ref_field, "main");
-    assert_eq!(maintenance_prs[0].base.ref_field, "v0.8.x");
-
-    // Verify the PRs have different branch prefixes
-    assert!(
-        main_prs[0].head.ref_field.starts_with("release-plz-main-"),
-        "Main PR branch should start with 'release-plz-main-', got: {}",
-        main_prs[0].head.ref_field
-    );
-    assert!(
-        maintenance_prs[0]
-            .head
-            .ref_field
-            .starts_with("release-plz-v0.8.x-"),
-        "Maintenance PR branch should start with 'release-plz-v0.8.x-', got: {}",
-        maintenance_prs[0].head.ref_field
-    );
-
-    // Verify each PR contains the appropriate change
-    let main_pr_body = main_prs[0].body.as_ref().unwrap();
-    assert!(
-        main_pr_body.contains("major feature on main"),
-        "Main PR should contain the main branch commit message"
-    );
-
-    let maintenance_pr_body = maintenance_prs[0].body.as_ref().unwrap();
-    assert!(
-        maintenance_pr_body.contains("maintenance fix on v0.8.x"),
-        "Maintenance PR should contain the v0.8.x branch commit message"
     );
 }
