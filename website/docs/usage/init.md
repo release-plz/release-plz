@@ -21,10 +21,21 @@ If `init` finds a [supported configuration file](../config.md) there
 (`release-plz.toml`, `.release-plz.toml`, or `.config/release-plz.toml`),
 it leaves the file in place and skips file creation.
 
-When running other commands outside the manifest directory, pass the path printed by `init`
-to `--config`.
-For example, if `init` finds `path/to/.release-plz.toml`, use `--config path/to/.release-plz.toml`.
-If you change directories after running `init`, adjust the relative path or use an absolute path.
+Avoid creating or editing files at the other supported configuration paths while `init` runs.
+`init` checks again just before creating `release-plz.toml`, but it can't check all three paths
+and create the file atomically. A hidden config created during that gap could be ignored because
+`release-plz.toml` takes precedence.
+
+When running other commands outside the manifest directory, pass both `--manifest-path` and
+`--config`. Use the config path printed by `init`. If you change directories, adjust both
+relative paths or use absolute paths.
+
+For example, if `init` finds `path/to/.release-plz.toml`, this command sets the version
+of a single-package project to `1.2.3`.
+
+```sh
+release-plz set-version 1.2.3 --manifest-path path/to/Cargo.toml --config path/to/.release-plz.toml
+```
 
 By default, `init` checks the manifest for fields required by crates.io.
 Use `--no-toml-check` to skip this check.
