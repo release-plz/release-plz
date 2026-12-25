@@ -961,8 +961,6 @@ fn single_package_workspace() -> (Utf8TempDir, Repo) {
         "",
         "[workspace]\nsemver_check = false\n",
     );
-    // Converted line endings would make every snapshot differ from the release.
-    repo.git(&["config", "core.autocrlf", "false"]).unwrap();
     // Ignore a global hooks path: its hooks would disable package file list
     // reuse, and it would hide the hooks that tests install in .git/hooks.
     repo.git(&["config", "core.hooksPath", ".git/hooks"])
@@ -1657,6 +1655,8 @@ fn init_workspace(
     }
     fs_err::write(project_dir.join("release-plz.toml"), release_plz_toml).unwrap();
     let repo = Repo::init(&project_dir);
+    // Keep historical checkouts byte-for-byte comparable with the LF registry files.
+    repo.git(&["config", "core.autocrlf", "false"]).unwrap();
     (temp_dir, repo)
 }
 
