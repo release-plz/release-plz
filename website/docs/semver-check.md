@@ -7,10 +7,11 @@ The check results are shown in the release Pull Request and in the output of the
 `release-plz update` command:
 
 - If the check is skipped, release-plz shows nothing. This happens when the package
-  doesn't contain a library.
+  or its previously released version doesn't contain a Rust library, i.e. a `[lib]`
+  target whose `crate-type` (`lib` by default) includes `lib`, `rlib` or `dylib`.
 - If the check is successful, release-plz shows "(✓ API compatible changes)".
-- If the check failed, release-plz shows "(⚠️ API breaking changes)", with a report
-  of what went wrong.
+- If the check detects incompatibilities, release-plz shows "(⚠️ API breaking changes)",
+  with a report of what went wrong.
 
 Example:
 
@@ -18,6 +19,10 @@ Example:
 
 You can configure whether to run `cargo-semver-checks` or not in the
 [configuration file](config.md#the-semver_check-field).
+By default, the features to check depend on
+[`publish_features`](config.md#the-publish_features-field).
+To check other features, e.g. without the default features or several combinations of features,
+see [`semver_check_features`](config.md#the-semver_check_features-field).
 
 ## FAQ
 

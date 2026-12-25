@@ -16,7 +16,12 @@ If you are using release-plz to release important projects, make sure to check t
 [`release_always`](#the-release_always-field) field.
 :::
 
-Put your `release-plz.toml` (or `.release-plz.toml`) file in the same directory of your root `Cargo.toml`.
+Release-plz looks for the configuration file in the directory where you run it,
+checking these paths in order and using the first one that exists:
+
+1. `release-plz.toml`
+2. `.release-plz.toml`
+3. `.config/release-plz.toml`
 
 ## Example
 
@@ -48,6 +53,7 @@ publish = false # disable `cargo publish` for `package_a`
 [[package]]
 name = "package_b"
 semver_check = true # enable semver_check for `package_b`
+semver_check_features = [[], ["default"]] # check the API without features and with the default ones
 publish_no_verify = true # add `--no-verify` to `cargo publish` for `package_b`
 publish_features = ["a", "b"] # add `--features=a,b` to `cargo publish` for `package_b`
 publish_all_features = true # add `--all-features` to `cargo publish` for `package_b`
@@ -68,6 +74,7 @@ the following sections:
 - [`[workspace]`](#the-workspace-section) — Configuration applied to all packages by default.
   - [`allow_dirty`](#the-allow_dirty-field) — Update dirty working directories.
   - [`changelog_config`](#the-changelog_config-field) — Path to the [git-cliff] configuration file.
+  - [`changelog_path`](#the-changelog_path-field) — Changelog path.
   - [`changelog_update`](#the-changelog_update-field) — Update changelog.
   - [`dependencies_update`](#the-dependencies_update-field) — Update all dependencies.
   - [`custom_major_increment_regex`](#the-custom_major_increment_regex-field)
@@ -84,6 +91,7 @@ the following sections:
   - [`git_release_latest`](#the-git_release_latest-field) — Publish git release as latest.
   - [`git_tag_enable`](#the-git_tag_enable-field) — Enable git tag.
   - [`git_tag_name`](#the-git_tag_name-field) — Customize git tag pattern.
+  - [`git_release_generate_notes`](#the-git_release_generate_notes-field) — Generate release notes server-side.
   - [`git_only`](#the-git_only-field) — Use git tags instead of cargo registry.
   - [`pr_branch_prefix`](#the-pr_branch_prefix-field) — Release PR branch prefix.
   - [`pr_draft`](#the-pr_draft-field) — Open the release Pull Request as a draft.
@@ -104,6 +112,8 @@ the following sections:
     packages.
   - [`repo_url`](#the-repo_url-field) — Repository URL.
   - [`semver_check`](#the-semver_check-field) — Run [cargo-semver-checks].
+  - [`semver_check_features`](#the-semver_check_features-field) — Feature sets to check with
+    [cargo-semver-checks].
 - [`[[package]]`](#the-package-section) — Package-specific configurations.
   - [`name`](#the-name-field) — Package name. *(Required)*.
   - [`changelog_include`](#the-changelog_include-field) — Include commits from other packages.
@@ -123,6 +133,8 @@ the following sections:
   - [`git_release_latest`](#the-git_release_latest-field-package-section) — Publish git release as latest.
   - [`git_tag_enable`](#the-git_tag_enable-field-package-section) — Enable git tag.
   - [`git_tag_name`](#the-git_tag_name-field-package-section) — Customize git tag pattern.
+  - [`git_release_generate_notes`](#the-git_release_generate_notes-field-package-section) — Generate
+    release notes server-side.
   - [`git_only`](#the-git_only-field-package-section) — Use git tags instead of cargo registry.
   - [`publish`](#the-publish-field-package-section) — Publish to cargo registry.
   - [`publish_allow_dirty`](#the-publish_allow_dirty-field-package-section) — Package dirty directories.
@@ -133,6 +145,8 @@ the following sections:
     — Pass `--all-features` to `cargo publish`.
   - [`release`](#the-release-field-package-section) - Enable the processing of this package.
   - [`semver_check`](#the-semver_check-field-package-section) — Run [cargo-semver-checks].
+  - [`semver_check_features`](#the-semver_check_features-field-package-section) — Feature sets
+    to check with [cargo-semver-checks].
   - [`version_group`](#the-version_group-field) — Group of packages with the same version.
 - [`[changelog]`](#the-changelog-section) — Changelog configuration.
   - [`header`](#the-header-field) — Changelog header.
@@ -145,6 +159,12 @@ the following sections:
   - [`commit_preprocessors`](#the-commit_preprocessors-field) — Manipulate commit messages.
   - [`link_parsers`](#the-link_parsers-field) — Parse links in commit messages.
   - [`commit_parsers`](#the-commit_parsers-field) — Organize commits into sections.
+
+:::note
+The release-plz-rendered template fields `git_release_name`, `git_release_body`,
+`git_tag_name`, `pr_name`, and `pr_body` use Tera 2. Changelog templates configured
+through `changelog` or `changelog_config` are rendered by git-cliff, which still uses Tera 1.
+:::
 
 ### The `[workspace]` section
 
@@ -200,6 +220,27 @@ Ideally, release-plz users shouldn't need to read the `git-cliff` documentation
 to customize their changelog.
 :::
 
+#### The `changelog_path` field
+
+By default, release-plz looks for the changelog in the `CHANGELOG.md` file
+of the same directory of the `Cargo.toml` of the package:
+
+```txt
+.
+├── src/
+├── CHANGELOG.md
+└── Cargo.toml
+```
+
+If the changelog is in a different location, you can specify it with this field.
+For example, use it to [share a single changelog](./extra/single-changelog.md#all-packages)
+between all packages.
+
+This field is relative to the root `Cargo.toml` file.
+In GitHub Actions, this is the root of the repository.
+
+This field can be overridden in the [`[package]`](#the-package-section) section.
+
 #### The `changelog_update` field
 
 - If `true`, update the changelog of the crates. *(Default)*.
@@ -216,6 +257,9 @@ This field can be overridden in the [`[package]`](#the-package-section) section.
 
 Same as the [`custom_minor_increment_regex`](#the-custom_minor_increment_regex-field), but for major
 version increments.
+
+A matching commit triggers a major increment even for `0.x` versions (for example, `0.2.3` becomes
+`1.0.0`).
 
 #### The `custom_minor_increment_regex` field
 
@@ -260,12 +304,12 @@ Instead, new features for `0.x` should bump the version from `0.x.y` to `0.x.(y+
 The supported git releases are:
 
 - [GitHub](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
-- [Gitea](https://docs.gitea.io/en-us/)
+- [Gitea](https://docs.gitea.com/)
 - [GitLab](https://docs.gitlab.com/ee/user/project/releases/)
 
 #### The `git_release_name` field
 
-[Tera template](https://keats.github.io/tera/docs/#templates) of the git release name that
+[Tera template](https://keats.github.io/tera/#template) of the git release name that
 release-plz creates.
 Use this to customize the git release name pattern.
 
@@ -282,7 +326,7 @@ Where:
 
 #### The `git_release_body` field
 
-[Tera template](https://keats.github.io/tera/docs/#templates) of the git release body that
+[Tera template](https://keats.github.io/tera/#template) of the git release body that
 release-plz creates.
 Use this to customize the git release body pattern.
 
@@ -342,7 +386,7 @@ Supported values are:
 - If `true`, release-plz creates the git release as latest. *(Default)*.
 - If `false`, release-plz doesn't set the git release it creates as latest.
 
-*(GitHub only)*. Gitea doesn't support this feature.
+*(GitHub only)*. Gitea and GitLab do not support this feature.
 
 :::warning
 Drafts and prereleases cannot be set as latest.
@@ -356,7 +400,7 @@ Drafts and prereleases cannot be set as latest.
 
 #### The `git_tag_name` field
 
-[Tera template](https://keats.github.io/tera/docs/#templates) of the git tags that release-plz creates.
+[Tera template](https://keats.github.io/tera/#template) of the git tags that release-plz creates.
 Use this to customize the git tags name pattern.
 
 By default, it's:
@@ -369,6 +413,18 @@ Where:
 
 - `{{ package }}` is the name of the package.
 - `{{ version }}` is the new version of the package.
+
+#### The `git_release_generate_notes` field
+
+- If `true`, release notes will be generated server-side.
+- If `false`, the release body will only contain the
+  [`git_release_body`](#the-git_release_body-field) without the generated notes. *(Default)*.
+
+*(GitHub only)*. Gitea and GitLab do not support this feature.
+
+GitHub appends its generated notes after the body supplied by release-plz, including any
+[`git_release_body`](#the-git_release_body-field) template. Set `git_release_body = ""`
+to use only the generated notes.
 
 #### The `git_only` field
 
@@ -385,9 +441,12 @@ When `git_only` is enabled:
 - Version detection is based on git tags matching the
   [`git_tag_name`](#the-git_tag_name-field) pattern.
 - If no matching tag is found, the package is treated as an initial release.
+- Packages with `publish = false` in their `Cargo.toml` are also released (tagged), since
+  they don't need a cargo registry.
 
 :::warning
-`git_only` and `publish` cannot both be `true` for the same package.
+In git-only mode `cargo publish` is skipped, so `publish` doesn't need to be set.
+Setting `publish = true` together with `git_only = true` is an error.
 :::
 
 Example:
@@ -401,7 +460,7 @@ This field can be overridden in the [`[package]`](#the-package-section) section.
 
 #### The `pr_name` field
 
-[Tera template](https://keats.github.io/tera/docs/#templates) of pull request's name that
+[Tera template](https://keats.github.io/tera/#template) of pull request's name that
 release-plz creates.
 
 By default, it's:
@@ -437,12 +496,12 @@ pr_name = "release{% if package and version %} {{ package }} v{{ version }}{% en
 
 #### The `pr_body` field
 
-[Tera template](https://keats.github.io/tera/docs/#templates) of pull request's body that
+[Tera template](https://keats.github.io/tera/#template) of pull request's body that
 release-plz creates.
 
 By default it contains the summary of package updates, the changelog for each package, a section
 for breaking changes, and a footer with credits for release-plz. If the text is longer than
-65536 characters, the changelog isn't inclued.
+65536 characters, the changelog isn't included.
 This limit is imposed by Github.
 
 Here is an example of how you can customize the PR body template:
@@ -488,7 +547,7 @@ The default PR body template is the following:
 ````toml
 [workspace]
 pr_body = """
-{% macro get_changes(releases, type="text") %}
+{% set changes %}
 {%- for release in releases %}
 {%- if release.title and release.changelog %}{% if releases | length > 1 %}
 ## `{{ release.package }}`
@@ -500,9 +559,7 @@ pr_body = """
 {{ release.changelog }}
 </blockquote>{% endif %}
 {% endfor %}
-{% endmacro -%}
-
-{% set changes = self::get_changes(releases=releases) %}
+{% endset %}
 
 ## 🤖 New release
 {% for release in releases %}
@@ -529,8 +586,11 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 
 Prefix for the release PR branch. By default, it's set to: `release-plz-`
 
+release-plz only manages release PRs whose branch starts with this prefix.
+
 :::warning
-Before changing the release-plz branch you should close the old release PR.
+Before changing the prefix, close the old release PR:
+release-plz won't detect it anymore and will open a new one.
 :::
 
 #### The `pr_draft` field
@@ -585,12 +645,35 @@ Pass a list of features to use for verification by `cargo publish`.
   `cargo publish`.
 - If not set or if it is empty, no list of features will be passed to `cargo publish`.
 
+If `publish_features` is set to `["a", "b"]` and
+[`publish_all_features`](#the-publish_all_features-field) isn't `true`,
+[cargo-semver-checks] enables the default features plus `a` and `b`, like `cargo publish`.
+Since [cargo-semver-checks] can only enable features of the package itself:
+
+- `package_name/feature` and `package_name?/feature` become `feature`.
+- `dependency/feature` becomes `dependency` if `dependency` is an optional dependency and the
+  package has a feature named after it, because `cargo publish` enables that feature.
+- Other features of dependencies, such as `dependency?/feature` and features of required
+  dependencies, are ignored.
+
+If `publish_features` is not set or is empty and `publish_all_features` isn't `true`,
+[cargo-semver-checks] enables all features except the ones that look unstable or internal, such
+as `unstable`, `nightly` or features starting with `_`.
+
+To check other features with [cargo-semver-checks], set
+[`semver_check_features`](#the-semver_check_features-field), which takes precedence over
+`publish_features` and `publish_all_features`.
+
 #### The `publish_all_features` field
 
 Whether to pass the `--all-features` to `cargo publish` when verifying.
 
 - If `true`, `release-plz` adds the `--all-features` flag to `cargo publish`.
 - If `false`, `release-plz` doesn't add the `--all-features` flag to `cargo publish`.
+
+If `true` and [`semver_check_features`](#the-semver_check_features-field) isn't set,
+[cargo-semver-checks] checks the API with all features enabled,
+regardless of [`publish_features`](#the-publish_features-field).
 
 #### The `publish_timeout` field
 
@@ -693,6 +776,9 @@ In `release-plz update` and `release-plz release-pr`, `release-plz` bumps the ve
 the changelog of the package only if at least one of the commits matches the `release_commits`
 regex.
 
+For packages in a [`version_group`](#the-version_group-field), a matching commit in any member
+allows all packages in the group to update, even if their own commits do not match.
+
 You can use this if you think it is too noisy to raise PRs on every commit.
 
 Examples:
@@ -738,6 +824,49 @@ API breaking changes of your package:
 [cargo-semver-checks] only works with packages containing a library.
 :::
 
+By default, the features to check depend on [`publish_features`](#the-publish_features-field).
+To choose other features, see [`semver_check_features`](#the-semver_check_features-field).
+
+This field can be overridden in the [`[package]`](#the-package-section) section.
+
+#### The `semver_check_features` field
+
+Sets of features to check with [cargo-semver-checks], instead of the
+[publish features](#the-publish_features-field).
+Release-plz runs [cargo-semver-checks] once per set, enabling only the features of the set, like
+`cargo check --no-default-features --features=...`.
+`default` enables the default features, if any.
+
+Use this field to:
+
+- Check APIs that exist only without some features, e.g. with `#[cfg(not(feature = "std"))]`.
+- Check several combinations of features.
+- Skip features that your CI can't build, e.g. because they need a toolkit that isn't installed.
+
+Example:
+
+```toml
+[[package]]
+name = "my_package"
+# Check the API without features, with the default features,
+# and with the `std` and `serde` features.
+semver_check_features = [[], ["default"], ["std", "serde"]]
+```
+
+Release-plz reports API breaking changes if any set has them.
+When checking more than one set, each report of breaking changes starts with the features of its
+set, e.g. `Features: std, serde` or `Features: (none)` for the empty set.
+
+Release-plz passes the feature names to [cargo-semver-checks] as they are, so each package
+checked with this field must have the features of every set, except `default`.
+In the `[workspace]` section, only use sets that every package supports, such as `[]` and
+`["default"]`.
+
+If not set, the features to check depend on [`publish_features`](#the-publish_features-field)
+and [`publish_all_features`](#the-publish_all_features-field).
+This field can't be an empty list: to disable the check, set
+[`semver_check = false`](#the-semver_check-field).
+
 This field can be overridden in the [`[package]`](#the-package-section) section.
 
 ### The `[[package]]` section
@@ -772,6 +901,10 @@ For example, the changelog of the `release-plz` package of this repository
 includes commits of the `release_plz_core` package, because they affect the
 `release-plz` package, too.
 
+The included commits release the package, but bump its version at most by a
+patch (a prerelease increment for prerelease versions), as when a local
+dependency of the package changes.
+
 Example:
 
 ```toml
@@ -780,22 +913,7 @@ changelog_include = ["release_plz_core"]
 
 #### The `changelog_path` field (`package` section)
 
-By default, release-plz looks for the changelog in the `CHANGELOG.md` file
-of the same directory of the `Cargo.toml` of the package:
-
-```txt
-.
-├── src/
-├── CHANGELOG.md
-└── Cargo.toml
-```
-
-If the changelog of a package is in a different location, you can specify it with this field.
-
-This field is relative to the root `Cargo.toml` file.
-In GitHub Actions, this is the root of the repository.
-
-This field cannot be set in the `[workspace]` section.
+Overrides the [`workspace.changelog_path`](#the-changelog_path-field) field.
 
 #### The `changelog_update` field (`package` section)
 
@@ -849,6 +967,10 @@ Overrides the [`workspace.git_tag_enable`](#the-git_tag_enable-field) field.
 
 Overrides the [`workspace.git_tag_name`](#the-git_tag_name-field) field.
 
+#### The `git_release_generate_notes` field (`package` section)
+
+Overrides the [`workspace.git_release_generate_notes`](#the-git_release_generate_notes-field) field.
+
 #### The `git_only` field (`package` section)
 
 Overrides the [`workspace.git_only`](#the-git_only-field) field.
@@ -884,6 +1006,10 @@ Overrides the [`workspace.release`](#the-release-field) field.
 - If `false`, don't.
 
 By default, release-plz runs [cargo-semver-checks] if the package is a library.
+
+#### The `semver_check_features` field (`package` section)
+
+Overrides the [`workspace.semver_check_features`](#the-semver_check_features-field) field.
 
 [cargo-semver-checks]: https://github.com/obi1kenobi/cargo-semver-checks
 [git-cliff]: https://git-cliff.org
@@ -1134,6 +1260,11 @@ Postprocessors use the same syntax as commit preprocessors, so check the section
 
 An array of parsers allowing to group and skip commits.
 
+Parsers are evaluated in order. By default, processing stops at the first matching parser.
+Set `continue = true` on a parser to apply subsequent parsers to the same commit.
+Later matching parsers can override fields set by earlier parsers; fields they don't set are preserved.
+Omitting `continue` or setting it to `false` keeps the default behavior.
+
 Default:
 
 ```toml
@@ -1172,6 +1303,22 @@ Here are some examples of parsers:
     E.g. `docs: xyz` will be processed as `docs(other): xyz`.
 - `{ sha = "f6f2472bdf0bbb5f9fcaf2d72c1fa9f98f772bb2", skip = true }`
   - Skip a specific commit by using its SHA1.
+
+For example, set a scope from a commit footer, then assign a group from the commit message:
+
+```toml
+[changelog]
+commit_parsers = [
+    { footer = "^Component: ?Billing$", scope = "billing", continue = true },
+    { message = "^feat", group = "Features" },
+    { message = "^fix", group = "Fixes" },
+]
+```
+
+A `feat: add invoices` commit with a `Component: Billing` footer gets the `billing` scope
+and the `Features` group. A parser with `skip = true` still skips a matching commit even if
+`continue = true`, unless
+[`protect_breaking_commits`](#the-protect_breaking_commits-field) protects it.
 
 #### The `link_parsers` field
 

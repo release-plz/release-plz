@@ -1,22 +1,153 @@
 use crate::helpers::{
-    TEST_REGISTRY,
+    TEST_REGISTRY, assert_cargo_semver_checks_is_installed, assert_locked_versions,
+    cmd::cargo_cmd,
     package::{PackageType, TestPackage},
+    release_pr_stdout, release_stdout,
     test_context::TestContext,
     today,
 };
-use assert_cmd::Command;
 use cargo_metadata::semver::Version;
 use cargo_utils::{CARGO_TOML, LocalManifest, cargo_registries_token_env_var_name};
 
-fn assert_cargo_semver_checks_is_installed() {
+/// Tag a git-only workspace at 1.0.0, with package manifests that can inherit
+/// the workspace version. `config` adds package overrides to release-plz.toml.
+async fn released_workspace_with_shared_version(
+    packages: &[(&str, &str)],
+    config: &str,
+) -> TestContext {
+    let members: Vec<_> = packages
+        .iter()
+        .map(|(name, _)| TestPackage::new(name).with_type(PackageType::Lib))
+        .collect();
+    let context = TestContext::new_workspace_with_packages(&members).await;
+    let mut root = LocalManifest::try_new(&context.repo_dir().join(CARGO_TOML)).unwrap();
+    root.data["workspace"]["package"]["version"] = "1.0.0".into();
+    root.write().unwrap();
+    for (name, manifest) in packages {
+        fs_err::write(
+            context.package_path(name).join(CARGO_TOML),
+            format!("[package]\nname = {name:?}\nedition = \"2024\"\n{manifest}"),
+        )
+        .unwrap();
+    }
+    context.run_cargo_check();
+    context.write_release_plz_toml(&format!(
+        "[workspace]\ngit_only = true\npublish = false\nsemver_check = false\n{config}"
+    ));
+    for (name, _) in packages {
+        context
+            .repo
+            .tag_lightweight(&format!("{name}-v1.0.0"))
+            .unwrap();
+    }
+    context.repo.git(&["push", "--tags"]).unwrap();
+    context
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_pr_shared_versions_propagate_through_unreleased_siblings() {
+    let context = released_workspace_with_shared_version(
+        &[
+            ("support", "version = \"1.0.0\"\n"),
+            (
+                "consumer",
+                "version.workspace = true\n[dependencies]\nsupport = { path = \"../support\", version = \"=1.0.0\" }\n",
+            ),
+            ("sibling", "version.workspace = true\n"),
+            (
+                "downstream",
+                "version = \"1.0.0\"\n[dependencies]\nsibling = { path = \"../sibling\", version = \"=1.0.0\" }\n",
+            ),
+        ],
+        "\n[[package]]\nname = \"sibling\"\nrelease = false\n",
+    )
+    .await;
+    // Only support changes. Its minor bump breaks consumer's exact requirement,
+    // so consumer needs a dependency-only patch release of the shared version.
+    fs_err::write(
+        context.package_path("support").join("src/lib.rs"),
+        "pub fn new() {}\n",
+    )
+    .unwrap();
+    context.push_all_changes("feat: update support");
+
+    // release-pr relocates the checkout while retaining the original Cargo metadata.
+    // The disabled sibling must still be resolved in that copy to find downstream.
+    context.run_release_pr().success();
+    // Preparing the PR must leave the original checkout clean.
+    context.repo.is_clean().unwrap();
+    context.merge_release_pr().await;
+
+    // The shared version change requires a downstream release, but sibling's
+    // disabled release must not produce a changelog of its own.
+    let changelog =
+        fs_err::read_to_string(context.package_path("downstream").join("CHANGELOG.md")).unwrap();
+    assert!(changelog.contains("## [1.0.1]"), "{changelog}");
+    assert!(changelog.contains("sibling"), "{changelog}");
     assert!(
-        release_plz_core::semver_check::is_cargo_semver_checks_installed(),
-        "cargo-semver-checks is not installed. Please install it to run tests: https://github.com/obi1kenobi/cargo-semver-checks"
+        !context
+            .package_path("sibling")
+            .join("CHANGELOG.md")
+            .exists()
+    );
+    // sibling still inherits the bumped version. Checking with --locked also
+    // verifies that the merged manifests and lockfile agree on every version.
+    assert_locked_versions(
+        &context.repo_dir(),
+        &[
+            ("support", "1.1.0"),
+            ("consumer", "1.0.1"),
+            ("sibling", "1.0.1"),
+            ("downstream", "1.0.1"),
+        ],
     );
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_pr_pre_bumped_shared_versions_update_dependency_requirements() {
+    let context = released_workspace_with_shared_version(
+        &[
+            ("upstream", "version.workspace = true\n"),
+            (
+                "downstream",
+                "version = \"1.0.0\"\n[dependencies]\nupstream = { path = \"../upstream\", version = \"^1.0.0\" }\n",
+            ),
+        ],
+        "",
+    )
+    .await;
+    let path = context.repo_dir().join(CARGO_TOML);
+    let manifest = fs_err::read_to_string(&path).unwrap();
+    fs_err::write(path, manifest.replace("1.0.0", "1.1.0")).unwrap();
+    fs_err::write(
+        context.package_path("upstream").join("src/lib.rs"),
+        "pub fn new() {}\n",
+    )
+    .unwrap();
+    context.run_cargo_check();
+    context.push_all_changes("feat: update upstream and bump workspace version");
+
+    context.run_release_pr().success();
+    context.repo.is_clean().unwrap();
+    context.merge_release_pr().await;
+
+    let downstream =
+        fs_err::read_to_string(context.package_path("downstream").join(CARGO_TOML)).unwrap();
+    // The old caret requirement still resolves, but its lower bound must advance.
+    assert!(downstream.contains("version = \"^1.1.0\""), "{downstream}");
+    let changelog =
+        fs_err::read_to_string(context.package_path("upstream").join("CHANGELOG.md")).unwrap();
+    assert!(changelog.contains("## [1.1.0]"), "{changelog}");
+    assert_locked_versions(
+        &context.repo_dir(),
+        &[("upstream", "1.1.0"), ("downstream", "1.0.1")],
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_opens_pr_with_default_config() {
     let context = TestContext::new().await;
 
@@ -40,7 +171,7 @@ async fn release_plz_opens_pr_with_default_config() {
 
 <blockquote>
 
-## [0.1.0](https://localhost/{username}/{package}/releases/tag/v0.1.0) - {today}
+## [0.1.0](https://localhost:3000/{username}/{package}/releases/tag/v0.1.0) - {today}
 
 ### Other
 
@@ -59,7 +190,22 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_pr_ignores_forge_errors_when_nothing_to_release() {
+    let context = TestContext::new().await;
+    context.run_release().success();
+
+    // release-pr lists the open PRs while it analyzes the packages. With nothing to release,
+    // the listing isn't needed, so its failure (caused by the invalid token) must not fail the command.
+    context
+        .release_pr_command("invalid-token")
+        .assert()
+        .success()
+        .stdout("{\"prs\":[]}\n");
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_opens_pr_without_breaking_changes() {
     assert_cargo_semver_checks_is_installed();
     let context = TestContext::new().await;
@@ -91,7 +237,7 @@ async fn release_plz_opens_pr_without_breaking_changes() {
     let username = context.gitea.user.username();
     let package = &context.gitea.repo;
     let pr_body = opened_prs[0].body.as_ref().unwrap().trim();
-    pretty_assertions::assert_eq!(
+    assert_eq!(
         pr_body,
         format!(
             r"
@@ -103,7 +249,7 @@ async fn release_plz_opens_pr_without_breaking_changes() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{package}/compare/v0.1.0...v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{package}/compare/v0.1.0...v0.1.1) - {today}
 
 ### Other
 
@@ -121,26 +267,16 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_can_do_backport_prs() {
+    assert_cargo_semver_checks_is_installed();
     let context = TestContext::new().await;
 
     let crate_name = &context.gitea.repo;
 
     // Running `release` the first time, releases the project
     let outcome = context.run_release().success();
-    let expected_stdout = serde_json::json!({
-        "releases": [
-            {
-                "package_name": crate_name,
-                "prs": [],
-                "tag": "v0.1.0",
-                "version": "0.1.0",
-            }
-        ]
-    })
-    .to_string();
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_stdout(crate_name, "v0.1.0", "0.1.0"));
 
     // Publish a new breaking release
     context.set_package_version(crate_name, &cargo_metadata::semver::Version::new(0, 2, 0));
@@ -148,23 +284,13 @@ async fn release_plz_can_do_backport_prs() {
     context.run_cargo_check();
     context.push_all_changes("breaking release");
     let outcome = context.run_release().success();
-    let expected_stdout = serde_json::json!({
-        "releases": [
-            {
-                "package_name": crate_name,
-                "prs": [],
-                "tag": "v0.2.0",
-                "version": "0.2.0",
-            }
-        ]
-    })
-    .to_string();
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_stdout(crate_name, "v0.2.0", "0.2.0"));
 
     // Open a release PR for a backport
     context.set_package_version(crate_name, &cargo_metadata::semver::Version::new(0, 1, 0));
 
-    // Non-breaking change
+    // Adding a library is non-breaking, but the binary-only baseline has no
+    // library API to compare with cargo-semver-checks.
     let lib_file = context.repo_dir().join("src").join("lib.rs");
     let write_lib_file = |content: &str, commit_message: &str| {
         fs_err::write(&lib_file, content).unwrap();
@@ -181,19 +307,19 @@ async fn release_plz_can_do_backport_prs() {
     let username = context.gitea.user.username();
     let package = &context.gitea.repo;
     let pr_body = opened_prs[0].body.as_ref().unwrap().trim();
-    pretty_assertions::assert_eq!(
+    assert_eq!(
         pr_body,
         format!(
             r"
 ## 🤖 New release
 
-* `{package}`: 0.1.0 -> 0.1.1 (✓ API compatible changes)
+* `{package}`: 0.1.0 -> 0.1.1
 
 <details><summary><i><b>Changelog</b></i></summary><p>
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{package}/compare/v0.1.0...v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{package}/compare/v0.1.0...v0.1.1) - {today}
 
 ### Other
 
@@ -211,40 +337,70 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
     context.merge_release_pr().await;
 
     let outcome = context.run_release().success();
-    let expected_stdout = serde_json::json!({
-        "releases": [
-            {
-                "package_name": crate_name,
-                "prs": [],
-                "tag": "v0.1.1",
-                "version": "0.1.1",
-            }
-        ]
-    })
-    .to_string();
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_stdout(crate_name, "v0.1.1", "0.1.1"));
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_opens_pr_with_breaking_changes() {
+    check_release_pr_with_breaking_changes(None, None).await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_plz_opens_pr_with_breaking_changes_in_cdylib_rlib() {
+    check_release_pr_with_breaking_changes(
+        Some(&["cdylib", "rlib"][..]),
+        Some(&["cdylib", "rlib"][..]),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_plz_opens_pr_with_breaking_changes_after_rlib_to_lib() {
+    // The published version has a different `crate-type` than the current one.
+    check_release_pr_with_breaking_changes(
+        Some(&["cdylib", "rlib"][..]),
+        Some(&["cdylib", "lib"][..]),
+    )
+    .await;
+}
+
+/// `None` leaves the `crate-type` of the `Cargo.toml` untouched.
+async fn check_release_pr_with_breaking_changes(
+    baseline_crate_types: Option<&[&str]>,
+    current_crate_types: Option<&[&str]>,
+) {
     assert_cargo_semver_checks_is_installed();
     let context = TestContext::new().await;
 
     let lib_file = context.repo_dir().join("src").join("lib.rs");
 
-    let write_lib_file = |content: &str, commit_message: &str| {
+    let write_lib_file = |content: &str, commit_message: &str, crate_types: Option<&[&str]>| {
+        if let Some(crate_types) = crate_types {
+            let mut manifest =
+                LocalManifest::try_new(&context.repo_dir().join(CARGO_TOML)).unwrap();
+            let lib = manifest.data.entry("lib").or_insert(toml_edit::table());
+            lib["crate-type"] =
+                toml_edit::value(toml_edit::Array::from_iter(crate_types.iter().copied()));
+            manifest.write().unwrap();
+        }
         fs_err::write(&lib_file, content).unwrap();
         context.push_all_changes(commit_message);
     };
 
-    write_lib_file("pub fn foo() {}", "add lib");
+    write_lib_file("pub fn foo() {}", "add lib", baseline_crate_types);
 
     context.run_release_pr().success();
     context.merge_release_pr().await;
     context.run_release().success();
 
-    write_lib_file("pub fn bar() {}", "edit lib with breaking change");
+    write_lib_file(
+        "pub fn bar() {}",
+        "edit lib with breaking change",
+        current_crate_types,
+    );
 
     context.run_release_pr().success();
     let today = today();
@@ -264,7 +420,7 @@ async fn release_plz_opens_pr_with_breaking_changes() {
         .filter(|line| !does_line_vary(line))
         .collect::<Vec<_>>()
         .join("\n");
-    pretty_assertions::assert_eq!(
+    assert_eq!(
         pr_body,
         format!(
             r"
@@ -288,7 +444,7 @@ Failed in:
 
 <blockquote>
 
-## [0.2.0](https://localhost/{username}/{package}/compare/v0.1.0...v0.2.0) - {today}
+## [0.2.0](https://localhost:3000/{username}/{package}/compare/v0.1.0...v0.2.0) - {today}
 
 ### Other
 
@@ -306,7 +462,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_updates_binary_when_library_changes() {
     let binary = "binary";
     let library1 = "library1";
@@ -359,7 +515,7 @@ async fn release_plz_updates_binary_when_library_changes() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{repo}/compare/{library1}-v0.1.0...{library1}-v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{repo}/compare/{library1}-v0.1.0...{library1}-v0.1.1) - {today}
 
 ### Other
 
@@ -370,7 +526,7 @@ async fn release_plz_updates_binary_when_library_changes() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{repo}/compare/{library2}-v0.1.0...{library2}-v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{repo}/compare/{library2}-v0.1.0...{library2}-v0.1.1) - {today}
 
 ### Other
 
@@ -381,7 +537,7 @@ async fn release_plz_updates_binary_when_library_changes() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{repo}/compare/{binary}-v0.1.0...{binary}-v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{repo}/compare/{binary}-v0.1.0...{binary}-v0.1.1) - {today}
 
 ### Other
 
@@ -416,7 +572,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_opens_pr_with_two_packages_and_default_config() {
     let one = "one";
     let two = "two";
@@ -448,7 +604,7 @@ async fn release_plz_opens_pr_with_two_packages_and_default_config() {
 
 <blockquote>
 
-## [0.1.0](https://localhost/{username}/{repo}/releases/tag/{one}-v0.1.0) - {today}
+## [0.1.0](https://localhost:3000/{username}/{repo}/releases/tag/{one}-v0.1.0) - {today}
 
 ### Other
 
@@ -459,7 +615,7 @@ async fn release_plz_opens_pr_with_two_packages_and_default_config() {
 
 <blockquote>
 
-## [0.1.0](https://localhost/{username}/{repo}/releases/tag/{two}-v0.1.0) - {today}
+## [0.1.0](https://localhost:3000/{username}/{repo}/releases/tag/{two}-v0.1.0) - {today}
 
 ### Other
 
@@ -484,7 +640,52 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_pr_legacy_prefix_requires_explicit_configuration() {
+    let legacy_prefix = "release-plz/";
+    let legacy_config = format!("[workspace]\npr_branch_prefix = \"{legacy_prefix}\"\n");
+    let context = TestContext::new().await;
+    context.write_release_plz_toml(&legacy_config);
+    context.run_release_pr().success();
+    let legacy_prs = context.opened_prs(legacy_prefix).await;
+    assert_eq!(legacy_prs.len(), 1);
+    let legacy_pr = &legacy_prs[0];
+
+    // An explicitly configured legacy prefix still updates the existing PR.
+    fs_err::write(context.repo_dir().join("README.md"), "# Updated\n").unwrap();
+    context.push_all_changes("fix: update readme");
+    context.run_release_pr().success();
+    let updated_prs = context.opened_prs(legacy_prefix).await;
+    assert_eq!(updated_prs.len(), 1);
+    let updated_pr = &updated_prs[0];
+    assert_eq!(updated_pr.number, legacy_pr.number);
+    assert_eq!(
+        context
+            .gitea
+            .get_file_content(updated_pr.branch(), "README.md")
+            .await,
+        "# Updated\n"
+    );
+
+    // With the default prefix, leave the legacy PR alone and open a new one.
+    context.write_release_plz_toml("[workspace]\n");
+    context.run_release_pr().success();
+    assert_eq!(context.opened_release_prs().await.len(), 1);
+    let legacy_prs = context.opened_prs(legacy_prefix).await;
+    assert_eq!(legacy_prs.len(), 1);
+    assert_eq!(legacy_prs[0].number, legacy_pr.number);
+    // The legacy branch wasn't updated from main, which now has the default config.
+    assert_eq!(
+        context
+            .gitea
+            .get_file_content(legacy_pr.branch(), "release-plz.toml")
+            .await,
+        legacy_config
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_should_set_custom_pr_details() {
     let context = TestContext::new().await;
 
@@ -519,7 +720,7 @@ Changes:
         opened_prs[0].body.as_ref().unwrap().trim(),
         format!(
             r"
-### [0.1.0](https://localhost/{username}/{package}/releases/tag/v0.1.0) - {today}
+### [0.1.0](https://localhost:3000/{username}/{package}/releases/tag/v0.1.0) - {today}
 
 Package: {package} 0.1.0 -> 0.1.0
 
@@ -543,7 +744,7 @@ Changes:
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_should_fail_for_multi_package_pr() {
     let context = TestContext::new_workspace(&["one", "two"]).await;
 
@@ -561,7 +762,7 @@ async fn release_plz_should_fail_for_multi_package_pr() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_detects_edited_readme_cargo_toml_field() {
     let context = TestContext::new().await;
 
@@ -594,7 +795,7 @@ async fn release_plz_detects_edited_readme_cargo_toml_field() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_honors_features_always_increment_minor_flag() {
     let context = TestContext::new().await;
 
@@ -620,19 +821,7 @@ async fn release_plz_honors_features_always_increment_minor_flag() {
 
     let opened_prs = context.opened_release_prs().await;
     let open_pr = &opened_prs[0];
-    let expected_stdout = serde_json::json!({
-        "prs": [{
-            "base_branch": "main",
-            "head_branch": open_pr.branch(),
-            "html_url": open_pr.html_url,
-            "number": open_pr.number,
-            "releases": [{
-                "package_name": context.gitea.repo,
-                "version": "0.2.0"
-            }]
-        }]
-    });
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_pr_stdout(open_pr, &context.gitea.repo, "0.2.0"));
     context.merge_release_pr().await;
 
     let expected_tag = "v0.2.0";
@@ -650,7 +839,7 @@ async fn release_plz_honors_features_always_increment_minor_flag() {
 
 #[tokio::test]
 #[cfg(unix)]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_detects_symlink_package_changes() {
     let context = TestContext::new().await;
     let readme = "README.md";
@@ -685,19 +874,7 @@ async fn release_plz_detects_symlink_package_changes() {
 
     let opened_prs = context.opened_release_prs().await;
     let open_pr = &opened_prs[0];
-    let expected_stdout = serde_json::json!({
-        "prs": [{
-            "base_branch": "main",
-            "head_branch": open_pr.branch(),
-            "html_url": open_pr.html_url,
-            "number": open_pr.number,
-            "releases": [{
-                "package_name": context.gitea.repo,
-                "version": "0.1.1"
-            }]
-        }]
-    });
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_pr_stdout(open_pr, &context.gitea.repo, "0.1.1"));
     context.merge_release_pr().await;
 
     let expected_tag = "v0.1.1";
@@ -714,7 +891,7 @@ async fn release_plz_detects_symlink_package_changes() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_detects_cargo_lock_updates_from_registry() {
     let context = TestContext::new().await;
     let dep_name = "dep";
@@ -728,7 +905,7 @@ async fn release_plz_detects_cargo_lock_updates_from_registry() {
     // Publish the dependency first so the registry can resolve it.
     let publish_dep = || {
         let token_env_var = cargo_registries_token_env_var_name(TEST_REGISTRY).unwrap();
-        Command::new("cargo")
+        cargo_cmd()
             .current_dir(&dep_dir)
             .env("CARGO_TARGET_DIR", context.cargo_target_dir())
             .env(token_env_var, format!("Bearer {}", context.gitea.token))
@@ -764,7 +941,7 @@ async fn release_plz_detects_cargo_lock_updates_from_registry() {
     publish_dep();
 
     // Update Cargo.lock without modifying Cargo.toml.
-    Command::new("cargo")
+    cargo_cmd()
         .current_dir(context.repo_dir())
         .env("CARGO_TARGET_DIR", context.cargo_target_dir())
         .args(["update", "-p", dep_name])
@@ -781,7 +958,7 @@ async fn release_plz_detects_cargo_lock_updates_from_registry() {
     let username = context.gitea.user.username();
     let package = &context.gitea.repo;
     let pr_body = opened_prs[0].body.as_ref().unwrap().trim();
-    pretty_assertions::assert_eq!(
+    assert_eq!(
         pr_body,
         format!(
             r"
@@ -793,7 +970,7 @@ async fn release_plz_detects_cargo_lock_updates_from_registry() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{package}/compare/v0.1.0...v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{package}/compare/v0.1.0...v0.1.1) - {today}
 
 ### Other
 
@@ -811,7 +988,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn changelog_is_not_updated_if_version_already_exists_in_changelog() {
     let context = TestContext::new().await;
     context.run_release_pr().success();
@@ -831,8 +1008,55 @@ async fn changelog_is_not_updated_if_version_already_exists_in_changelog() {
     assert_eq!(opened_prs.len(), 0);
 }
 
+/// When the version changes while a release PR is open, the commit of the release branch
+/// must be updated, too — not just the PR title.
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_plz_updates_commit_message_when_version_changes() {
+    assert_cargo_semver_checks_is_installed();
+    let context = TestContext::new().await;
+
+    let lib_file = context.repo_dir().join("src").join("lib.rs");
+    let write_lib_file = |content: &str, commit_message: &str| {
+        fs_err::write(&lib_file, content).unwrap();
+        context.push_all_changes(commit_message);
+    };
+
+    // Publish v0.1.0, so that the following runs compare against a released version.
+    context.run_cargo_publish(&context.gitea.repo);
+
+    write_lib_file("pub fn foo() {}", "fix: add lib");
+    context.run_release_pr().success();
+    let opened_prs = context.opened_release_prs().await;
+    assert_eq!(opened_prs.len(), 1);
+    assert_eq!(opened_prs[0].title, "chore: release v0.1.1");
+    let pr_number = opened_prs[0].number;
+
+    // A breaking change is merged while the release PR is open: the version becomes 0.2.0.
+    write_lib_file("pub fn bar() {}", "feat!: edit lib");
+    context.run_release_pr().success();
+
+    let opened_prs = context.opened_release_prs().await;
+    assert_eq!(opened_prs.len(), 1);
+    let updated_pr = &opened_prs[0];
+    // The PR is updated, not closed and reopened.
+    assert_eq!(updated_pr.number, pr_number);
+    assert_eq!(updated_pr.title, "chore: release v0.2.0");
+
+    // The commit of the release branch contains the new version, like the PR title.
+    context
+        .repo
+        .git(&["fetch", "origin", updated_pr.branch()])
+        .unwrap();
+    let commit_message = context
+        .repo
+        .git(&["log", "-1", "--format=%s", "FETCH_HEAD"])
+        .unwrap();
+    assert_eq!(commit_message.trim(), "chore: release v0.2.0");
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_adds_labels_to_release_pr() {
     let test_context = TestContext::new().await;
 
@@ -884,7 +1108,7 @@ async fn release_plz_adds_labels_to_release_pr() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_doesnt_add_invalid_labels_to_release_pr() {
     let test_context = TestContext::new().await;
     let test_cases: &[(&str, &str)] = &[
@@ -931,7 +1155,7 @@ async fn release_plz_doesnt_add_invalid_labels_to_release_pr() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_updates_binary_when_library_has_breaking_changes() {
     let binary = "binary";
     let library1 = "library1";
@@ -1013,7 +1237,7 @@ Failed in:
 
 <blockquote>
 
-## [0.2.0](https://localhost/{username}/{repo}/compare/{library1}-v0.1.0...{library1}-v0.2.0) - {today}
+## [0.2.0](https://localhost:3000/{username}/{repo}/compare/{library1}-v0.1.0...{library1}-v0.2.0) - {today}
 
 ### Other
 
@@ -1024,7 +1248,7 @@ Failed in:
 
 <blockquote>
 
-## [0.2.1](https://localhost/{username}/{repo}/compare/{library2}-v0.2.0...{library2}-v0.2.1) - {today}
+## [0.2.1](https://localhost:3000/{username}/{repo}/compare/{library2}-v0.2.0...{library2}-v0.2.1) - {today}
 
 ### Other
 
@@ -1035,7 +1259,7 @@ Failed in:
 
 <blockquote>
 
-## [0.3.1](https://localhost/{username}/{repo}/compare/{library3}-v0.3.0...{library3}-v0.3.1) - {today}
+## [0.3.1](https://localhost:3000/{username}/{repo}/compare/{library3}-v0.3.0...{library3}-v0.3.1) - {today}
 
 ### Other
 
@@ -1046,7 +1270,7 @@ Failed in:
 
 <blockquote>
 
-## [1.3.1](https://localhost/{username}/{repo}/compare/{binary}-v1.3.0...{binary}-v1.3.1) - {today}
+## [1.3.1](https://localhost:3000/{username}/{repo}/compare/{binary}-v1.3.0...{binary}-v1.3.1) - {today}
 
 ### Other
 
@@ -1062,19 +1286,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
     .trim()
     .to_string();
 
-    // Split the strings into lines and compare line by line, ignoring lines containing temporary directory paths
-    let actual_lines: Vec<_> = actual_body.lines().collect();
-    let expected_lines: Vec<_> = expected_body.lines().collect();
-    assert_eq!(
-        actual_lines.len(),
-        expected_lines.len(),
-        "Different number of lines. Expected:\n{expected_body}\nActual:\n{actual_body}"
-    );
-    for (actual, expected) in actual_lines.iter().zip(expected_lines.iter()) {
-        if !does_line_vary(actual) {
-            assert_eq!(actual, expected);
-        }
-    }
+    assert_release_body(&actual_body, &expected_body);
 
     context.merge_release_pr().await;
 
@@ -1140,7 +1352,7 @@ fn update_readme_in_cargo_toml(context: &TestContext, readme_path: &str) {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_updates_binary_with_no_commits_and_dependency_change() {
     let binary = "binary";
     let library = "library";
@@ -1207,7 +1419,7 @@ Failed in:
 
 <blockquote>
 
-## [0.2.0](https://localhost/{username}/{repo}/compare/{library}-v0.1.0...{library}-v0.2.0) - {today}
+## [0.2.0](https://localhost:3000/{username}/{repo}/compare/{library}-v0.1.0...{library}-v0.2.0) - {today}
 
 ### Other
 
@@ -1218,7 +1430,7 @@ Failed in:
 
 <blockquote>
 
-## [1.0.1](https://localhost/{username}/{repo}/compare/{binary}-v1.0.0...{binary}-v1.0.1) - {today}
+## [1.0.1](https://localhost:3000/{username}/{repo}/compare/{binary}-v1.0.0...{binary}-v1.0.1) - {today}
 
 ### Other
 
@@ -1234,19 +1446,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
     .trim()
     .to_string();
 
-    // Split the strings into lines and compare line by line, ignoring lines containing temporary directory paths
-    let actual_lines: Vec<_> = actual_body.lines().collect();
-    let expected_lines: Vec<_> = expected_body.lines().collect();
-    assert_eq!(
-        actual_lines.len(),
-        expected_lines.len(),
-        "Different number of lines. Expected:\n{expected_body}\nActual:\n{actual_body}"
-    );
-    for (actual, expected) in actual_lines.iter().zip(expected_lines.iter()) {
-        if !does_line_vary(actual) {
-            assert_eq!(actual, expected);
-        }
-    }
+    assert_release_body(&actual_body, &expected_body);
 
     context.merge_release_pr().await;
 
@@ -1266,12 +1466,27 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
     .assert_eq(&binary_cargo_toml);
 }
 
-/// Check if the line contains a temporary directory or the version of cargo-semver-checks.
+/// Ignore lines that include temporary paths or the installed cargo-semver-checks version.
+fn assert_release_body(actual_body: &str, expected_body: &str) {
+    let actual_lines: Vec<_> = actual_body.lines().collect();
+    let expected_lines: Vec<_> = expected_body.lines().collect();
+    assert_eq!(
+        actual_lines.len(),
+        expected_lines.len(),
+        "Different number of lines. Expected:\n{expected_body}\nActual:\n{actual_body}"
+    );
+    for (actual, expected) in actual_lines.iter().zip(expected_lines.iter()) {
+        if !does_line_vary(actual) {
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
 fn does_line_vary(line: &str) -> bool {
     line.contains("cargo-semver-checks/tree") || line.contains(".tmp")
 }
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_handles_invalid_readme_path_gracefully() {
     let context = TestContext::new().await;
 
@@ -1309,19 +1524,7 @@ async fn release_plz_handles_invalid_readme_path_gracefully() {
     assert_eq!(open_pr.title, "chore: release v0.1.0");
 
     // Verify the PR was created successfully
-    let expected_stdout = serde_json::json!({
-        "prs": [{
-            "head_branch": open_pr.branch(),
-            "base_branch": "main",
-            "html_url": open_pr.html_url,
-            "number": open_pr.number,
-            "releases": [{
-                "package_name": context.gitea.repo,
-                "version": "0.1.0"
-            }]
-        }]
-    });
-    outcome.stdout(format!("{expected_stdout}\n"));
+    outcome.stdout(release_pr_stdout(open_pr, &context.gitea.repo, "0.1.0"));
 
     // Additional test: Make a change and ensure subsequent operations work
     let new_file = context.repo_dir().join("src").join("new.rs");
@@ -1340,7 +1543,7 @@ async fn release_plz_handles_invalid_readme_path_gracefully() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_handles_nonexistent_readme_path_in_cargo_toml() {
     let context = TestContext::new().await;
 
@@ -1371,7 +1574,7 @@ async fn release_plz_handles_nonexistent_readme_path_in_cargo_toml() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_works_with_valid_readme_path() {
     let context = TestContext::new().await;
 
@@ -1413,7 +1616,7 @@ async fn release_plz_works_with_valid_readme_path() {
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_updates_binary_when_library_changes_commit_regex() {
     let binary = "binary";
     let library1 = "library1";
@@ -1471,7 +1674,7 @@ async fn release_plz_updates_binary_when_library_changes_commit_regex() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{repo}/compare/{library1}-v0.1.0...{library1}-v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{repo}/compare/{library1}-v0.1.0...{library1}-v0.1.1) - {today}
 
 ### Other
 
@@ -1482,7 +1685,7 @@ async fn release_plz_updates_binary_when_library_changes_commit_regex() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{repo}/compare/{library2}-v0.1.0...{library2}-v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{repo}/compare/{library2}-v0.1.0...{library2}-v0.1.1) - {today}
 
 ### Other
 
@@ -1493,7 +1696,7 @@ async fn release_plz_updates_binary_when_library_changes_commit_regex() {
 
 <blockquote>
 
-## [0.1.1](https://localhost/{username}/{repo}/compare/{binary}-v0.1.0...{binary}-v0.1.1) - {today}
+## [0.1.1](https://localhost:3000/{username}/{repo}/compare/{binary}-v0.1.0...{binary}-v0.1.1) - {today}
 
 ### Other
 
@@ -1528,7 +1731,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn release_plz_updates_changelog_when_version_already_bumped() {
     let context = TestContext::new().await;
 
@@ -1564,7 +1767,7 @@ async fn release_plz_updates_changelog_when_version_already_bumped() {
     let pr_body = opened_prs[0].body.as_ref().unwrap().trim();
 
     // Verify the PR body contains the changelog with both commits.
-    pretty_assertions::assert_eq!(
+    assert_eq!(
         pr_body,
         format!(
             r"
@@ -1576,7 +1779,7 @@ async fn release_plz_updates_changelog_when_version_already_bumped() {
 
 <blockquote>
 
-## [0.2.0](https://localhost/{username}/{package}/compare/v0.1.0...v0.2.0) - {today}
+## [0.2.0](https://localhost:3000/{username}/{package}/compare/v0.1.0...v0.2.0) - {today}
 
 ### Added
 
@@ -1611,7 +1814,7 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 }
 
 #[tokio::test]
-#[cfg_attr(not(feature = "docker-tests"), ignore)]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
 async fn changelog_is_updated_correctly_if_no_new_line_after_h1() {
     let context = TestContext::new().await;
     let changelog = "# Changelog
@@ -1644,7 +1847,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0](https://localhost/{username}/{repo}/releases/tag/v0.1.0) - {today}
+## [0.1.0](https://localhost:3000/{username}/{repo}/releases/tag/v0.1.0) - {today}
 
 ### Other
 
@@ -1653,5 +1856,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial commit
 "
         )
+    );
+}
+
+async fn version_group_with_dependent_change(commit_message: &str) -> TestContext {
+    let dependency = "dependency";
+    let dependent = "dependent";
+
+    let context = TestContext::new_workspace_with_packages(&[
+        TestPackage::new(dependent)
+            .with_type(PackageType::Lib)
+            .with_path_dependencies(vec![format!("../{dependency}")]),
+        TestPackage::new(dependency).with_type(PackageType::Lib),
+    ])
+    .await;
+    context.run_release_pr().success();
+    context.merge_release_pr().await;
+    context.run_release().success();
+
+    let config = format!(
+        r#"
+[workspace]
+release_commits = "^feat"
+
+[[package]]
+name = "{dependency}"
+version_group = "a"
+
+[[package]]
+name = "{dependent}"
+version_group = "a"
+"#
+    );
+    context.write_release_plz_toml(&config);
+
+    let dependent_file = context.package_path(dependent).join("src").join("aa.rs");
+    fs_err::write(&dependent_file, "pub fn dependent() {}").unwrap();
+    context.push_all_changes(commit_message);
+
+    context
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_plz_updates_whole_version_group_with_matching_release_commits() {
+    let context = version_group_with_dependent_change("feat: update dependent").await;
+
+    context.run_release_pr().success();
+    let opened_prs = context.opened_release_prs().await;
+    assert_eq!(opened_prs.len(), 1);
+
+    let pr_body = opened_prs[0].body.as_ref().unwrap();
+    assert!(
+        pr_body.contains("`dependency`: 0.1.0 -> 0.1.1"),
+        "expected `dependency` to be bumped alongside its version group"
+    );
+    assert!(
+        pr_body.contains("`dependent`: 0.1.0 -> 0.1.1"),
+        "expected `dependent` to be bumped"
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_plz_does_not_release_version_group_without_matching_release_commits() {
+    let context = version_group_with_dependent_change("chore: update dependent").await;
+
+    context.run_release_pr().success();
+    let opened_prs = context.opened_release_prs().await;
+    assert!(
+        opened_prs.is_empty(),
+        "expected no release PR since no commit matches `release_commits`"
     );
 }
