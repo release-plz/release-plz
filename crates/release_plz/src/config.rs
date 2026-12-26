@@ -174,7 +174,8 @@ pub struct Workspace {
     /// - If `false` or [`Option::None`], the command will fail if the working directory is dirty.
     pub allow_dirty: Option<bool>,
     /// # Changelog Config
-    /// Path to the git cliff configuration file. Defaults to the `keep a changelog` configuration.
+    /// Path to the git-cliff configuration file. Without a path or inline `[changelog]` settings,
+    /// release-plz checks for `cliff.toml` in the repository root, then git-cliff's user configuration.
     pub changelog_config: Option<PathBuf>,
     /// # Dependencies Update
     /// - If `true`, update all the dependencies in the Cargo.lock file by running `cargo update`.
