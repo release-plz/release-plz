@@ -1,0 +1,44 @@
+name: Release-plz PR
+
+# Keep PRs in a separate workflow so their OIDC tokens cannot match the
+# crates.io trusted publisher for release-plz.yml.
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-plz-pr:
+    name: Release-plz PR
+    runs-on: ubuntu-26.04
+    if: ${{ github.repository_owner == 'release-plz' }}
+    permissions:
+      contents: read
+      id-token: write # GitHub App authentication
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup update stable
+      # Use an App token so CI runs automatically on the release PR.
+      - name: Generate GitHub App token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: generate-token
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Run release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
