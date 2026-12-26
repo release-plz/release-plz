@@ -291,6 +291,49 @@ fn update_bumps_version_whose_build_metadata_changed_since_release() {
     );
 }
 
+#[tokio::test]
+async fn update_orders_an_inherited_versioned_dev_dependency_before_its_consumer() {
+    // Metadata reports both an omitted version and an explicit wildcard as `*`.
+    for (version, expected) in [
+        (r#"version = "1.0.0""#, ["support", "consumer"]),
+        (r#"version = "*""#, ["support", "consumer"]),
+        ("", ["consumer", "support"]),
+    ] {
+        let (temp_dir, repo) = released_workspace(
+            &[
+                (
+                    "consumer",
+                    r#"version = "1.0.0"
+[dev-dependencies]
+helper.workspace = true
+[features]
+testing = ["helper/testing"]
+"#,
+                ),
+                ("support", "version = \"1.0.0\"\n[features]\ntesting = []\n"),
+            ],
+            &format!(
+                r#"[workspace.dependencies.helper]
+package = "support"
+path = "support"
+{version}
+"#
+            ),
+            "[workspace]\nsemver_check = false\n",
+        );
+        change_package(&repo, "consumer", "fix: update consumer");
+        change_package(&repo, "support", "fix: update test support");
+
+        let (_copy, updates) = update_in_copy(&temp_dir, &repo).await;
+        let order: Vec<_> = updates
+            .updates()
+            .iter()
+            .map(|(p, _)| p.name.as_str())
+            .collect();
+        assert_eq!(order, expected, "{version}");
+    }
+}
+
 #[test]
 fn update_ignores_inherited_dev_dependency_requirement_changes() {
     for (kind, released) in [
@@ -559,6 +602,26 @@ async fn update_relocated_workspace_preserves_original_manifests() {
         "[workspace]\nsemver_check = false\n",
     );
     change_package(&repo, "support", "feat: update support");
+    let (copied, _updates) = update_in_copy(&temp_dir, &repo).await;
+    let copied_project = copied.path().join("project");
+
+    // release-pr retains the original metadata while updating the copied checkout.
+    assert_locked_versions(
+        &copied_project,
+        &[("support", "1.1.0"), ("consumer", "1.0.1")],
+    );
+    repo.is_clean().unwrap();
+    assert_locked_versions(
+        repo.directory(),
+        &[("support", "1.0.0"), ("consumer", "1.0.0")],
+    );
+}
+
+/// Like `release-pr`, update a temporary copy using the original workspace metadata.
+async fn update_in_copy(
+    temp_dir: &Utf8TempDir,
+    repo: &Repo,
+) -> (Utf8TempDir, release_plz_core::PackagesUpdate) {
     let metadata = locked_metadata(repo.directory());
     let copied = release_plz_core::copy_to_temp_dir(repo.directory()).unwrap();
     let copied_project = copied.path().join("project");
@@ -572,18 +635,8 @@ async fn update_relocated_workspace_preserves_original_manifests() {
             release_plz_core::UpdateConfig::default().with_semver_check(false),
         );
 
-    release_plz_core::update(&request).await.unwrap();
-
-    // release-pr retains the original metadata while updating the copied checkout.
-    assert_locked_versions(
-        &copied_project,
-        &[("support", "1.1.0"), ("consumer", "1.0.1")],
-    );
-    repo.is_clean().unwrap();
-    assert_locked_versions(
-        repo.directory(),
-        &[("support", "1.0.0"), ("consumer", "1.0.0")],
-    );
+    let (updates, _repo) = release_plz_core::update(&request).await.unwrap();
+    (copied, updates)
 }
 
 #[test]
