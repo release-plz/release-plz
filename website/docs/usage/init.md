@@ -21,9 +21,12 @@ If `init` finds a [supported configuration file](../config.md) in the current di
 it prints the path and leaves the file in place.
 If the path is a broken symlink, `init` leaves the link in place and reports an error.
 
-Avoid changing configuration files while `init` runs. If `init` detects a second configuration
-just after creating `release-plz.toml`, it reports an error and leaves both files in place.
-Review both files before continuing. By default, `release-plz.toml` takes precedence.
+`init` doesn't support concurrent changes to configuration files. After creating
+`release-plz.toml`, it checks each alternate path once more. If it finds another config,
+it reports an error and keeps both files. It can miss a file created after it checks that path.
+
+After a conflict or interruption, check which configuration will apply before releasing.
+By default, `release-plz.toml` takes precedence over both hidden files, even if you rerun `init`.
 
 If your `Cargo.toml` is elsewhere, use `--manifest-path` to select the Rust project.
 For example, run this command from the repository root for a project in `rust/`.
