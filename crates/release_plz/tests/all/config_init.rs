@@ -93,6 +93,31 @@ fn preserves_existing_config_without_shadowing_it() {
 }
 
 #[test]
+#[cfg(unix)]
+fn preserves_config_symlinks_and_reports_missing_targets() {
+    let (_dir, project) = project("non-standard-license");
+    let link = project.join(".release-plz.toml");
+    std::os::unix::fs::symlink("shared.toml", &link).unwrap();
+
+    let failure = init_config(&project).assert().failure();
+    assert!(String::from_utf8_lossy(&failure.get_output().stderr).contains(".release-plz.toml"));
+    assert!(link.is_symlink());
+    assert!(!project.join("release-plz.toml").exists());
+
+    fs_err::write(
+        project.join("shared.toml"),
+        "[workspace]\npr_draft = true\n",
+    )
+    .unwrap();
+    init_config(&project)
+        .assert()
+        .success()
+        .stdout("Config file already exists at .release-plz.toml\n");
+    assert!(link.is_symlink());
+    assert!(!project.join("release-plz.toml").exists());
+}
+
+#[test]
 fn checks_mandatory_fields_before_writing_unless_disabled() {
     let (_dir, project) = project("set-version-in-package");
     let config = project.join("release-plz.toml");

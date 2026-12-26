@@ -19,18 +19,30 @@ With `--no-ci`, release-plz skips the GitHub prompts and doesn't require the Git
 If `init` finds a [supported configuration file](../config.md) in the current directory
 (`release-plz.toml`, `.release-plz.toml`, or `.config/release-plz.toml`),
 it prints the path and leaves the file in place.
+If the path is a broken symlink, `init` leaves the link in place and reports an error.
 
-Avoid creating or editing files at the other supported configuration paths while `init` runs.
-`init` checks again just before creating `release-plz.toml`, but it can't check all three paths
-and create the file atomically. A hidden config created during that gap could be ignored because
-`release-plz.toml` takes precedence.
+Avoid changing configuration files while `init` runs. If `init` detects a second configuration
+just after creating `release-plz.toml`, it reports an error and leaves both files in place.
+Review both files before continuing. By default, `release-plz.toml` takes precedence.
 
 If your `Cargo.toml` is elsewhere, use `--manifest-path` to select the Rust project.
-For example, if you run these commands from the repository root, `init` creates
-`release-plz.toml` at the root and `update` uses it for the project in `rust/`.
+For example, run this command from the repository root for a project in `rust/`.
 
 ```sh
 release-plz init --config --no-ci --manifest-path rust/Cargo.toml
+```
+
+If `init` created `release-plz.toml` at the root, review and commit it before running
+`update`. By default, `update` requires a clean working tree.
+
+```sh
+git add release-plz.toml
+git commit -m "Add release-plz configuration" -- release-plz.toml
+```
+
+Run `update` from the same directory to use the configuration automatically.
+
+```sh
 release-plz update --manifest-path rust/Cargo.toml
 ```
 
