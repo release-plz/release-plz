@@ -23,10 +23,9 @@ pub(super) struct ChangeReplay<'a> {
 }
 
 impl<'a> ChangeReplay<'a> {
-    /// Read the objects of `repository`, whose `head` commit id shows its object
-    /// format: only SHA-1 repositories are supported, since libgit2 cannot read
-    /// SHA-256 objects. Replays read only the repository-relative `paths`,
-    /// see [`Self::restrict`].
+    /// Set up replay to read objects from `repository`. The `head` commit ID
+    /// must match the SHA-1 format of the replay's object database.
+    /// Replays read only the repository-relative `paths`. See [`Self::restrict`].
     pub(super) fn new(
         repository: &'a Repo,
         head: &str,
@@ -336,7 +335,7 @@ impl<'a> ChangeReplay<'a> {
                 if entry.kind() == Some(git2::ObjectType::Blob) {
                     self.fetch_if_missing(entry.id())?;
                 }
-                update.upsert(path.as_str(), entry.id(), file_mode(&entry)?);
+                update.upsert(path.as_str(), entry.id(), file_mode(&entry)?)?;
             }
         }
         let id = update.create_updated(&self.repo, &self.empty_tree()?)?;
