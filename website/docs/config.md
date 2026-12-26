@@ -480,19 +480,25 @@ Where:
 
 When using a custom template:
 
+- `{{ branch }}` is always available and names the base branch for the current release-plz run.
 - `{{ package }}` is populated only when releasing a single package.
 - `{{ version }}` is populated only when releasing a single package or multiple packages with the
   same version.
 
-If you are in a workspace with multiple public packages, use `{% if <variable> %}` to check if
-these variables are set, otherwise release-plz will fail.
+In a workspace with multiple public packages, use `{% if <variable> %}` to check whether
+`package` and `version` are set before using them. If the template renders an unset variable,
+release-plz will fail.
 
-Here's an example of how you can customize the PR name template:
+To distinguish release PRs for different branches, include `{{ branch }}` in the title.
+For example, when releasing packages with different versions on `release/0.1`, this template
+renders as `release for release/0.1`.
 
 ```toml
 [workspace]
-pr_name = "release{% if package and version %} {{ package }} v{{ version }}{% endif %}"
+pr_name = "release{% if package and version %} {{ package }} v{{ version }}{% endif %} for {{ branch }}"
 ```
+
+release-plz still uses [`pr_branch_prefix`](#the-pr_branch_prefix-field) to find existing PRs.
 
 #### The `pr_body` field
 
@@ -509,7 +515,8 @@ Here is an example of how you can customize the PR body template:
 ```toml
 [workspace]
 pr_body = """
-{% for release in releases %}
+Target branch: {{ branch }}
+{%- for release in releases %}
 {% if release.title %}
 ### {{release.title}}
 {% endif %}
@@ -530,6 +537,7 @@ not be parsed or it's not available. Please use `{% if <variable> %}` structures
 to check for their existence.
 :::
 
+- `{{ branch }}` - the name of the base branch for the current release-plz run.
 - `{{ releases }}` - an array with the update information of each package.
 - `{{ release.title }}` - the changelog title containing a link to the release tag diff.
   *(Optional)*.

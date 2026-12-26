@@ -1,6 +1,6 @@
 use crate::{
     PackagesUpdate, ReleaseInfo,
-    tera::{PACKAGE_VAR, RELEASES_VAR, VERSION_VAR, render_template},
+    tera::{BRANCH_VAR, PACKAGE_VAR, RELEASES_VAR, VERSION_VAR, render_template},
 };
 use chrono::SecondsFormat;
 
@@ -51,7 +51,7 @@ pub struct Pr {
 
 impl Pr {
     pub fn new(
-        default_branch: &str,
+        base_branch: &str,
         packages_to_update: &PackagesUpdate,
         project_contains_multiple_pub_packages: bool,
         branch_prefix: &str,
@@ -60,13 +60,14 @@ impl Pr {
     ) -> anyhow::Result<Self> {
         let pr = Self {
             branch: release_branch(branch_prefix),
-            base_branch: default_branch.to_string(),
+            base_branch: base_branch.to_string(),
             title: pr_title(
                 packages_to_update,
                 project_contains_multiple_pub_packages,
+                base_branch,
                 title_template,
             )?,
-            body: pr_body(packages_to_update, body_template)?,
+            body: pr_body(packages_to_update, base_branch, body_template)?,
             draft: false,
             labels: vec![],
         };
@@ -95,9 +96,16 @@ fn release_branch(prefix: &str) -> String {
     format!("{prefix}{now}")
 }
 
+fn pr_context(base_branch: &str) -> tera::Context {
+    let mut context = tera::Context::new();
+    context.insert(BRANCH_VAR, base_branch);
+    context
+}
+
 fn pr_title(
     packages_to_update: &PackagesUpdate,
     project_contains_multiple_pub_packages: bool,
+    base_branch: &str,
     title_template: Option<String>,
 ) -> anyhow::Result<String> {
     let updates = packages_to_update.updates();
@@ -110,7 +118,7 @@ fn pr_title(
     };
 
     let title = if let Some(title_template) = title_template {
-        let mut context = tera::Context::new();
+        let mut context = pr_context(base_branch);
 
         if updates.len() == 1 {
             let (package, _) = &updates[0];
@@ -145,12 +153,13 @@ const MAX_BODY_LEN: usize = 65536;
 
 fn pr_body(
     packages_to_update: &PackagesUpdate,
+    base_branch: &str,
     body_template: Option<&str>,
 ) -> anyhow::Result<String> {
     let body_template = body_template.unwrap_or(DEFAULT_PR_BODY_TEMPLATE);
 
     let mut releases = packages_to_update.releases();
-    let first_render = render_pr_body(&releases, body_template)?;
+    let first_render = render_pr_body(&releases, base_branch, body_template)?;
 
     if first_render.chars().count() > MAX_BODY_LEN {
         tracing::info!(
@@ -162,14 +171,18 @@ fn pr_body(
             release.title = None;
         }
 
-        render_pr_body(&releases, body_template)
+        render_pr_body(&releases, base_branch, body_template)
     } else {
         Ok(first_render)
     }
 }
 
-fn render_pr_body(releases: &[ReleaseInfo], body_template: &str) -> anyhow::Result<String> {
-    let mut context = tera::Context::new();
+fn render_pr_body(
+    releases: &[ReleaseInfo],
+    base_branch: &str,
+    body_template: &str,
+) -> anyhow::Result<String> {
+    let mut context = pr_context(base_branch);
     context.insert(RELEASES_VAR, releases);
 
     let rendered_body = render_template(body_template, &context, "pr_body")?;
