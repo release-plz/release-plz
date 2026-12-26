@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tracing::{debug, trace};
 use url::Url;
 
-use crate::GitClient;
+use crate::{GitClient, GitError};
 
 /// Commit all the changes (except typestates) that are present in the repository
 /// using GitHub's [GraphQL api](https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch).
@@ -16,7 +16,7 @@ pub async fn commit_changes(
     repo: &Repo,
     message: &str,
     branch: &str,
-) -> Result<String> {
+) -> Result<String, GitError> {
     let commit = GithubCommit::new(&client.remote.owner_slash_repo(), repo, message, branch)?;
     let graphql_endpoint = graphql_endpoint_from_rest_base(&client.remote.base_url);
 
@@ -27,20 +27,16 @@ pub async fn commit_changes(
     debug!("Sending createCommitOnBranch to {}", graphql_endpoint);
     trace!("{}", commit_query);
 
-    let res: Value = client
+    let response = client
         .client
         .post(graphql_endpoint)
         .json(&commit_query)
         .send()
-        .await?
-        .json()
         .await?;
+    let res: Value = GitError::check_response(response).await?.json().await?;
 
-    if let Some(errors) = res.get("errors").and_then(Value::as_array) {
-        anyhow::bail!(
-            "createCommitOnBranch returned errors: {:?}",
-            serde_json::to_string(errors)?
-        );
+    if let Some(errors @ Value::Array(_)) = res.get("errors") {
+        return Err(anyhow::anyhow!("createCommitOnBranch returned errors: {errors}").into());
     }
 
     let commit_sha = res
