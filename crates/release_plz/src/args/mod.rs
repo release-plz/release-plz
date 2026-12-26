@@ -14,7 +14,8 @@ use clap::{
     ValueEnum,
     builder::{Styles, styling::AnsiColor},
 };
-use init::Init;
+pub(crate) use config_path::DEFAULT_CONFIG_PATHS;
+pub(crate) use init::Init;
 use set_version::SetVersion;
 use tracing::level_filters::LevelFilter;
 
@@ -94,10 +95,10 @@ pub enum Command {
     /// Write the JSON schema of the release-plz.toml configuration
     /// to .schema/latest.json
     GenerateSchema,
-    /// Initialize release-plz for the current GitHub repository.
+    /// Set up a GitHub Actions workflow or create a release-plz configuration file.
     ///
-    /// Stores the necessary tokens in the GitHub repository secrets and generates the
-    /// release-plz.yml GitHub Actions workflow file.
+    /// By default, set up GitHub Actions interactively. Use `--config --no-ci` to
+    /// create only the local configuration file, without the GitHub CLI.
     Init(Init),
     /// Edit the version of a package in Cargo.toml and changelog.
     ///

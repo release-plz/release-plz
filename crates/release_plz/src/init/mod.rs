@@ -1,3 +1,4 @@
+mod config_init;
 mod gh;
 
 use std::io::Write;
@@ -7,25 +8,37 @@ use cargo_metadata::camino::{Utf8Path, Utf8PathBuf};
 use release_plz_core::{Project, ReleaseMetadata, ReleaseMetadataBuilder};
 use std::collections::HashSet;
 
+use crate::args::{Init, manifest_command::ManifestCommand as _};
+
 const CARGO_REGISTRY_TOKEN: &str = "CARGO_REGISTRY_TOKEN";
 const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
 const CUSTOM_GITHUB_TOKEN: &str = "RELEASE_PLZ_TOKEN";
 
-pub fn init(manifest_path: &Utf8Path, toml_check: bool) -> anyhow::Result<()> {
-    ensure_gh_is_installed()?;
+pub fn init(args: &Init) -> anyhow::Result<()> {
+    if !args.no_ci {
+        ensure_gh_is_installed()?;
+    }
 
     // Create a Project instance to check mandatory fields
-    let metadata = cargo_utils::get_manifest_metadata(manifest_path)?;
+    let metadata = args.cargo_metadata()?;
     let project = Project::new(
-        manifest_path,
+        &args.manifest_path(),
         None,
         &HashSet::new(),
         &metadata,
         &NoopReleaseMetadataBuilder,
     )?;
 
-    if toml_check {
+    if !args.no_toml_check {
         project.check_mandatory_fields()?;
+    }
+
+    if args.config {
+        config_init::create_default_config()?;
+    }
+
+    if args.no_ci {
+        return Ok(());
     }
 
     // get the repo url early to verify that the github repository is configured correctly

@@ -38,6 +38,7 @@ schemars.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
@@ -53,7 +54,6 @@ fake_package = { path = "../fake_package" }
 assert_cmd.workspace = true
 expect-test.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
 toml_edit.workspace = true
 wiremock.workspace = true
