@@ -13,11 +13,27 @@
     ':maintainLockFilesWeekly',
   ],
   automerge: true,
+  customManagers: [
+    {
+      customType: 'regex',
+      managerFilePatterns: ['website/docs/github/security.md'],
+      matchStrings: [
+        'uses: (?<depName>release-plz/action)@(?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v\\d+\\.\\d+\\.\\d+)',
+      ],
+      datasourceTemplate: 'github-tags',
+      versioningTemplate: 'github-actions',
+    },
+  ],
   packageRules: [
     {
       matchManagers: [
         'github-actions',
       ],
+      extends: ['schedule:weekly'],
+      groupName: 'Github Actions',
+    },
+    {
+      matchFileNames: ['website/docs/github/security.md'],
       extends: ['schedule:weekly'],
       groupName: 'Github Actions',
     },

@@ -52,12 +52,21 @@ jobs:
       - ...
       - name: Run release-plz
 # highlight-next-line
-        uses: release-plz/action@63ab0c2746bedc448370bad4b0b3d536458398b0 # v0.5.50
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
 
 ```
 
 This is the same approach used in the crates.io
 [repository](https://github.com/rust-lang/crates.io/blob/7e52e11c5ddeb33db70f0000bbcdfb01e9b43b0d/.github/workflows/ci.yml#L30C32-L31C1).
+
+:::tip
+
+Keep the version comment after the commit hash in your GitHub Actions workflow.
+Configure [Renovate](https://docs.renovatebot.com/modules/manager/github-actions/#digest-pinning-and-updating)
+or [Dependabot](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/auto-update-actions)
+to open pull requests when new versions are available. Review the changes before merging.
+
+:::
 
 ## Pass environment variables
 
