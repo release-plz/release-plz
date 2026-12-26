@@ -8,13 +8,12 @@ use git_cliff_core::config::Config as GitCliffConfig;
 use release_plz_core::{
     ChangelogRequest, ForgeType, RepoUrl, fs_utils::to_utf8_path, update_request::UpdateRequest,
 };
-use secrecy::SecretString;
 
 use crate::{changelog_config, config::Config};
 
 use super::{
     config_path::ConfigPath,
-    git_forge::{GitForgeKind, git_forge},
+    git_forge::{GitCredentials, GitForgeKind, git_forge},
     manifest_command::ManifestCommand,
     repo_command::RepoCommand,
 };
@@ -102,9 +101,8 @@ pub struct Update {
     #[command(flatten)]
     pub config: ConfigPath,
 
-    /// Git token used to create the pull request.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new(), visible_alias = "github-token", env, hide_env_values=true)]
-    pub git_token: Option<String>,
+    #[command(flatten)]
+    git_credentials: GitCredentials,
 
     /// Kind of git host where your project is hosted.
     /// If not specified, release-plz infers it from the repository host. Specify it explicitly for
@@ -222,18 +220,17 @@ impl Update {
             update = update.with_release_commits(release_commits)?;
         }
         if let Some(repo) = update.repo_url()
-            && let Some(token) = self.git_token.clone()
+            && let Some(credentials) = self.git_credentials.clone().resolve(self.forge)?
         {
-            let git_client = git_forge(
-                repo.clone(),
-                SecretString::from(token),
-                self.forge,
-                "create PR",
-            )?;
+            let git_client = git_forge(repo.clone(), credentials, self.forge, "create PR")?;
             update = update.with_git_client(git_client);
         }
 
         Ok(update)
+    }
+
+    pub fn has_git_credentials(&self) -> anyhow::Result<bool> {
+        Ok(self.git_credentials.clone().resolve(self.forge)?.is_some())
     }
 
     fn changelog_config(&self, config: &Config) -> anyhow::Result<GitCliffConfig> {
@@ -307,7 +304,7 @@ mod tests {
             repo_url: None,
             config: ConfigPath::default(),
             forge: None,
-            git_token: None,
+            git_credentials: GitCredentials::default(),
             max_analyze_commits: None,
         }
     }
