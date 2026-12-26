@@ -75,6 +75,7 @@ the following sections:
   - [`allow_dirty`](#the-allow_dirty-field) — Update dirty working directories.
   - [`changelog_config`](#the-changelog_config-field) — Path to the [git-cliff] configuration file.
   - [`changelog_path`](#the-changelog_path-field) — Changelog path.
+  - [`workspace_changelog`](#the-workspace_changelog-field) adds a workspace summary.
   - [`changelog_update`](#the-changelog_update-field) — Update changelog.
   - [`dependencies_update`](#the-dependencies_update-field) — Update all dependencies.
   - [`custom_major_increment_regex`](#the-custom_major_increment_regex-field)
@@ -240,6 +241,25 @@ This field is relative to the root `Cargo.toml` file.
 In GitHub Actions, this is the root of the repository.
 
 This field can be overridden in the [`[package]`](#the-package-section) section.
+
+#### The `workspace_changelog` field
+
+Use this optional setting to keep individual package changelogs and also
+write a summary of the new entries in each update.
+
+```toml
+[workspace]
+workspace_changelog = "RELEASES.md"
+```
+
+Choose a file inside the workspace, relative to the root manifest, in an
+existing directory. The path must be distinct from every package changelog.
+To share one file instead, use [`changelog_path`](#the-changelog_path-field).
+
+The summary groups changes by package name and version. If all entries share
+a version, the heading includes it. Otherwise the heading shows only the
+release date. Packages with changelog updates disabled or no new notes do
+not contribute. The summary does not change the source of Git release notes.
 
 #### The `changelog_update` field
 

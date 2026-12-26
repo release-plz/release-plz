@@ -69,7 +69,8 @@
         "release_commits": null,
         "repo_url": null,
         "semver_check": null,
-        "semver_check_features": null
+        "semver_check_features": null,
+        "workspace_changelog": null
       }
     }
   },
@@ -866,6 +867,14 @@
             }
           },
           "minItems": 1
+        },
+        "workspace_changelog": {
+          "title": "Workspace Changelog",
+          "description": "Write an additional summary of new entries grouped by package.\nUse a separate path relative to the workspace root.\nExample: `workspace_changelog = \"CHANGELOG.md\"`",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

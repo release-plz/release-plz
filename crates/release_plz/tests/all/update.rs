@@ -1347,6 +1347,99 @@ fn shared_changelog_keeps_entry_matching_another_package_release() {
 }
 
 #[test]
+fn workspace_changelog_keeps_package_histories() {
+    // Independent versions must not be presented as one artificial release.
+    let (temp, repo) = released_workspace(
+        &[
+            ("beta", "version = \"2.0.0\""),
+            ("alpha", "version = \"1.0.0\""),
+            ("hidden", "version = \"1.0.0\""),
+        ],
+        "",
+        "[workspace]\nsemver_check = false\nworkspace_changelog = \"CHANGELOG.md\"\n[[package]]\nname = \"hidden\"\nchangelog_update = false\n",
+    );
+    let root = repo.directory().join("CHANGELOG.md");
+    let alpha = repo.directory().join("alpha/CHANGELOG.md");
+    fs_err::write(
+        &root,
+        "# Changelog\n\nOverview\n\n## Previous\n\nOlder notes\n",
+    )
+    .unwrap();
+    fs_err::write(&alpha, "# Changelog\n\n## [1.0.0]\n\nOld alpha entry\n").unwrap();
+    repo.add_all_and_commit("docs: keep history").unwrap();
+    change_package(&repo, "beta", "fix: repair beta");
+    change_package(&repo, "alpha", "feat: enhance alpha");
+    change_package(&repo, "hidden", "fix: internal only");
+    workspace_update_command(&temp, &repo)
+        .args(["--release-date", "2026-03-01"])
+        .assert()
+        .success();
+    let history = fs_err::read_to_string(alpha).unwrap();
+    assert!(
+        history.contains("enhance alpha") && history.contains("Old alpha entry"),
+        "{history}"
+    );
+    assert!(!history.contains("repair beta"));
+    let other = fs_err::read_to_string(repo.directory().join("beta/CHANGELOG.md")).unwrap();
+    assert!(other.contains("repair beta") && !other.contains("enhance alpha"));
+    let log = fs_err::read_to_string(root).unwrap();
+    assert!(
+        log.starts_with("# Changelog\n\nOverview\n\n## 2026-03-01\n\n### alpha v1.1.0\n"),
+        "{log}"
+    );
+    assert!(
+        log.contains("### beta v2.0.1") && log.contains("#### Fixed"),
+        "{log}"
+    );
+    assert!(log.ends_with("## Previous\n\nOlder notes\n"));
+    assert_eq!(log.matches("enhance alpha").count(), 1);
+    assert_eq!(log.matches("repair beta").count(), 1);
+    assert!(!log.contains("Old alpha entry") && !log.contains("internal only"));
+}
+
+#[test]
+fn workspace_changelog_summarizes_shared_versions_once() {
+    // Both crates inherit the same version but have independent changelogs.
+    let (temp, repo) = released_workspace(
+        &[
+            ("one", "version.workspace = true"),
+            ("two", "version.workspace = true"),
+        ],
+        "\n[workspace.package]\nversion = \"1.0.0\"\n",
+        "[workspace]\nsemver_check = false\nworkspace_changelog = \"NEWS.md\"\n",
+    );
+    change_package(&repo, "one", "fix: repair first");
+    change_package(&repo, "two", "feat: enhance second");
+    run_workspace_update(&temp, &repo, None);
+    let path = repo.directory().join("NEWS.md");
+    let log = fs_err::read_to_string(&path).unwrap();
+    assert!(log.starts_with("# Changelog\n\n## v1.1.0 - "), "{log}");
+    assert!(log.contains("### one v1.1.0") && log.contains("### two v1.1.0"));
+    repo.add_all_and_commit("chore: prepare release").unwrap();
+    run_workspace_update(&temp, &repo, None);
+    assert_eq!(fs_err::read_to_string(path).unwrap(), log);
+}
+
+#[test]
+fn workspace_changelog_rejects_a_package_path_before_writing() {
+    // Even an unchanged member's history must not be replaced by the summary.
+    let (temp, repo) = released_workspace(
+        &[
+            ("one", "version = \"1.0.0\""),
+            ("two", "version = \"1.0.0\""),
+        ],
+        "",
+        "[workspace]\nsemver_check = false\nworkspace_changelog = \"./two/CHANGELOG.md\"\n",
+    );
+    change_package(&repo, "one", "fix: update one");
+    let failure = workspace_update_command(&temp, &repo).assert().failure();
+    let error = String::from_utf8_lossy(&failure.get_output().stderr);
+    assert!(error.contains("workspace_changelog"), "{error}");
+    assert_locked_versions(repo.directory(), &[("one", "1.0.0"), ("two", "1.0.0")]);
+    assert!(!repo.directory().join("two/CHANGELOG.md").exists());
+}
+
+#[test]
 fn dependency_updates_propagate_through_the_shared_workspace_version() {
     update_through_shared_workspace_version("", None, "1.0.1", true);
 }
