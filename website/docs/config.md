@@ -77,6 +77,8 @@ the following sections:
   - [`changelog_path`](#the-changelog_path-field) — Changelog path.
   - [`changelog_update`](#the-changelog_update-field) — Update changelog.
   - [`dependencies_update`](#the-dependencies_update-field) — Update all dependencies.
+  - [`dependent_update`](#the-dependent_update-field) controls automatic
+    updates for dependencies and inherited versions.
   - [`custom_major_increment_regex`](#the-custom_major_increment_regex-field)
     — Custom regex for major version increments.
   - [`custom_minor_increment_regex`](#the-custom_minor_increment_regex-field)
@@ -119,6 +121,8 @@ the following sections:
   - [`changelog_include`](#the-changelog_include-field) — Include commits from other packages.
   - [`changelog_path`](#the-changelog_path-field-package-section) — Changelog path.
   - [`changelog_update`](#the-changelog_update-field-package-section) — Update changelog.
+  - [`dependent_update`](#the-dependent_update-field-package-section) controls
+    automatic updates for dependencies and inherited versions.
   - [`custom_major_increment_regex`](#the-custom_major_increment_regex-field-package-section)
     — Custom regex for major version increments.
   - [`custom_minor_increment_regex`](#the-custom_minor_increment_regex-field-package-section)
@@ -252,6 +256,41 @@ This field can be overridden in the [`[package]`](#the-package-section) section.
 
 - If `true`, update all the dependencies in the `Cargo.lock` file by running `cargo update`.
 - If `false`, only update the workspace packages by running `cargo update --workspace`. *(Default)*.
+
+#### The `dependent_update` field
+
+By default (`true`), release-plz includes a package in the update plan when
+a local dependency needs an update or its inherited workspace version changes.
+This includes private applications released through Git tags.
+
+Set this to `false` to omit these automatic entries from the release PR
+and package changelogs. New packages and packages with their own or included
+changes can still be updated. An independent package in an explicit version
+group still follows that group.
+
+Upgrade release-plz locally and in CI before adding this field.
+Older versions reject it as an unknown field, even when set to `true`.
+
+Inherited versions and local dependency requirements still change.
+The `release` command still uses the resulting manifest versions for tags
+and publishing. Disable tagging or publishing separately if needed.
+
+On later runs, release-plz can recognize an automatic path requirement
+update when both packages use `git_only`. It replays the update from the
+dependent's last tag and checks the exact edit at the dependency's latest
+tag. A path without a `version` stays untouched. For a prerelease, release-plz
+rewrites an explicit `version = "*"`. Git-only tag discovery currently skips
+prerelease tags such as `base-v2.0.0-rc.1`, so that rewrite can still count
+as a change on the next run.
+
+If tag evidence is missing or the edit differs, the manifest change can
+still trigger a release. For example, going from `=1.2` through
+`=2.0.0-rc.1` to `=2.0.0` looks like manually tightening the direct update
+from `=2.0` to `=2.0.0`. Both changes count. Changes to locked dependencies
+of executables also count.
+
+This setting can also be overridden per-package in the
+[`[[package]]`](#the-dependent_update-field-package-section) section.
 
 #### The `custom_major_increment_regex` field
 
@@ -919,6 +958,12 @@ Overrides the [`workspace.changelog_path`](#the-changelog_path-field) field.
 
 - If `true`, update the changelog of this package. *(Default)*.
 - If `false`, don't.
+
+#### The `dependent_update` field (`package` section)
+
+Overrides the [`workspace.dependent_update`](#the-dependent_update-field) field
+for this package. Set it to `true` on a private binary that should ship
+whenever its local dependency changes.
 
 #### The `custom_major_increment_regex` field (`package` section)
 

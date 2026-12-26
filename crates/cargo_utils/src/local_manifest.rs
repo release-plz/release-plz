@@ -85,45 +85,44 @@ impl LocalManifest {
         })
     }
 
-    /// Allow mutating depedencies, wherever they live
-    pub fn get_dependency_tables_mut(
+    /// The TOML keys leading to each dependency table, paired with the table.
+    pub fn dependency_tables_mut_with_paths(
         &mut self,
-    ) -> impl Iterator<Item = &mut dyn toml_edit::TableLike> + '_ {
-        let root = self.data.as_table_mut();
+    ) -> impl Iterator<Item = (Vec<String>, &mut dyn toml_edit::TableLike)> + '_ {
         let mut tables = Vec::new();
-        for (k, v) in root.iter_mut() {
-            if DepKind::from_table_name(k.get()).is_some() {
-                tables.extend(v.as_table_like_mut());
-            } else if k == "workspace" {
-                tables.extend(
-                    v.as_table_like_mut()
-                        .unwrap()
-                        .iter_mut()
-                        .filter_map(|(k, v)| {
-                            if k.get() == "dependencies" {
-                                v.as_table_like_mut()
-                            } else {
-                                None
-                            }
-                        }),
-                );
-            } else if k == "target" {
-                tables.extend(
-                    v.as_table_like_mut()
-                        .unwrap()
-                        .iter_mut()
-                        .flat_map(|(_, v)| {
-                            v.as_table_like_mut().into_iter().flat_map(|v| {
-                                v.iter_mut().filter_map(|(k, v)| {
-                                    if DepKind::from_table_name(k.get()).is_some() {
-                                        v.as_table_like_mut()
-                                    } else {
-                                        None
-                                    }
-                                })
-                            })
-                        }),
-                );
+        for (key, item) in self.data.as_table_mut().iter_mut() {
+            let Some(table) = item.as_table_like_mut() else {
+                continue;
+            };
+            if DepKind::from_table_name(key.get()).is_some() {
+                tables.push((vec![key.get().to_owned()], table));
+            } else if key == "workspace" {
+                if let Some(deps) = table
+                    .get_mut("dependencies")
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                {
+                    tables.push((vec!["workspace".into(), "dependencies".into()], deps));
+                }
+            } else if key == "target" {
+                for (target, item) in table.iter_mut() {
+                    let Some(target_table) = item.as_table_like_mut() else {
+                        continue;
+                    };
+                    for (kind, item) in target_table.iter_mut() {
+                        if DepKind::from_table_name(kind.get()).is_some()
+                            && let Some(deps) = item.as_table_like_mut()
+                        {
+                            tables.push((
+                                vec![
+                                    "target".into(),
+                                    target.get().to_owned(),
+                                    kind.get().to_owned(),
+                                ],
+                                deps,
+                            ));
+                        }
+                    }
+                }
             }
         }
         tables.into_iter()
