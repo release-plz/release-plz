@@ -57,12 +57,6 @@ async fn member_history(write_extra: impl FnOnce(&Utf8Path)) -> TestContext {
     )
     .unwrap();
     write_extra(context.repo.directory());
-    // Cargo lists a generated lockfile; keep its path resolvable in historical snapshots.
-    fs_err::copy(
-        context.repo.directory().join("Cargo.lock"),
-        context.package_path(PACKAGE).join("Cargo.lock"),
-    )
-    .unwrap();
     context.write_release_plz_toml(HISTORY_CONFIG);
     context
 }
@@ -1417,6 +1411,9 @@ async fn first_release_respects_the_commit_limit() {
     let history = unpublished_history("").await;
     history.write_commit("src/one.rs", "", "fix: one");
     history.write_commit("src/two.rs", "", "fix: two");
+    // At limit one, the parent that packaged this file lies outside the walk.
+    fs_err::remove_file(history.repo.directory().join("src/one.rs")).unwrap();
+    history.repo.add_all_and_commit("fix: remove one").unwrap();
     let all = history.walk_order();
     let expected: Vec<_> = all.lines().collect();
     // Zero means no limit. Commits must be collected newest first.
@@ -1438,8 +1435,14 @@ async fn a_tag_bounds_the_history_of_a_package_that_is_not_published() {
     ));
     history.write_commit("src/released.rs", "", "feat: released by the tag");
     history.repo.tag_lightweight("v0.1.0").unwrap();
+    fs_err::remove_file(history.repo.directory().join("src/released.rs")).unwrap();
+    history
+        .repo
+        .add_all_and_commit("fix: remove released file")
+        .unwrap();
+    let deletion = history.repo.current_commit_hash().unwrap();
     let unreleased = history.write_commit("src/unreleased.rs", "", "feat: after the tag");
-    assert_commits(&history.update_history(), &[&unreleased]);
+    assert_commits(&history.update_history(), &[&unreleased, &deletion]);
 }
 
 #[tokio::test]

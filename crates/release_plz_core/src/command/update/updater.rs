@@ -16,7 +16,7 @@ use git_cliff_core::{
     config::{ChangelogConfig, Config},
     contributor::RemoteContributor,
 };
-use git_cmd::Repo;
+use git_cmd::{HistoryCommit, Repo};
 use tracing::{debug, info, instrument, warn};
 
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
     diff::{Commit, Diff},
     fs_utils, lock_compare,
     next_ver::takes_part_in_release,
-    package_compare::{CARGO_TOML_ORIG, CARGO_VCS_INFO, PackageFiles},
+    package_compare::{CARGO_TOML_ORIG, CARGO_VCS_INFO, PackageFiles, is_generated_package_file},
     registry_packages::{PackagesCollection, RegistryPackage},
     semver_check::{self, SemverCheck},
     toml_compare,
@@ -764,6 +764,8 @@ impl Updater<'_> {
             set_registry_version(package, &released_package.package.version, diff);
         }
         let paths = PackagePaths::new(package_path, package)?;
+        // Cargo uses the configured filename even if a symlink points elsewhere.
+        let readme_name = package.readme.as_deref().and_then(Utf8Path::file_name);
         let max_analyze_commits = released
             .is_none()
             .then(|| self.req.max_analyze_commits())
@@ -787,6 +789,7 @@ impl Updater<'_> {
         let checked_out_history = !graph.is_empty();
         let mut retained_changes = history::RetainedChanges::new(repository, head, &graph, &paths)?;
         let mut checkout_package_files = history::CheckoutPackageFiles::new(repository, &graph);
+        let mut changes = PackageChanges::default();
         for (index, commit) in graph.iter().enumerate() {
             let current_commit_hash = commit.id.as_str();
             // Stop lineages that have reached an equal snapshot. Still inspect
@@ -839,16 +842,17 @@ impl Updater<'_> {
             }
             // A package can contain another package in a subdirectory, so only count
             // commits that touch files Cargo would package for this package.
-            if are_changed_files_in_package(
-                package_path,
-                repository,
-                current_commit_hash,
-                local_package_files,
-            ) {
-                diff.commits.push(Commit::new(
-                    current_commit_hash.to_owned(),
-                    commit.message()?,
-                ));
+            changes.check_commit(commit, &paths, readme_name, repository, local_package_files);
+        }
+        changes.check_remaining_deletions(
+            repository,
+            package_path,
+            released.map(|(_, path)| (path, &released_package_files)),
+        )?;
+        for commit in &graph {
+            if changes.included.contains(commit.id.as_str()) {
+                diff.commits
+                    .push(Commit::new(commit.id.clone(), commit.message()?));
             }
         }
         if checked_out_history {
@@ -1008,28 +1012,127 @@ fn check_package_equality(
     packages_equal
 }
 
-/// `hash` is only used for logging purposes.
-fn are_changed_files_in_package(
-    package_path: &Utf8Path,
-    repository: &Repo,
-    hash: &str,
-    package_files: &PackageFiles,
-) -> bool {
-    let Ok(package_files) =
-        get_package_files(package_path, repository, package_files).inspect_err(|e| {
-            debug!("failed to get package files at commit {hash}: {e:?}");
-        })
-    else {
-        // `cargo package` can fail if the package doesn't contain a Cargo.toml file yet.
-        return true;
-    };
-    let Ok(changed_files) = repository.files_of_current_commit().inspect_err(|e| {
-        warn!("failed to get changed files of commit {hash}: {e:?}");
-    }) else {
-        // Assume that this commit contains changes to the package.
-        return true;
-    };
-    !package_files.is_disjoint(&changed_files)
+/// Keep the walk's order even when we can only decide about a commit later,
+/// once we see which of its deleted files Cargo packaged in a parent.
+#[derive(Default)]
+struct PackageChanges<'a> {
+    included: HashSet<&'a str>,
+    /// Deletions awaiting the file list of each parent in the simplified walk.
+    deletions: HashMap<&'a str, Vec<Deletion<'a>>>,
+}
+
+struct Deletion<'a> {
+    commit: &'a str,
+    files: HashSet<Utf8PathBuf>,
+}
+
+impl<'a> PackageChanges<'a> {
+    fn check_commit(
+        &mut self,
+        commit: &'a HistoryCommit,
+        paths: &PackagePaths,
+        readme_name: Option<&str>,
+        repository: &Repo,
+        package_files: &PackageFiles,
+    ) {
+        let hash = commit.id.as_str();
+        // Children precede their parents in the walk. Reuse this checkout's
+        // list to decide which of their deleted files used to be packaged.
+        if let Some(pending) = self.deletions.remove(hash) {
+            self.check_deletions(pending, package_files.get(&paths.package));
+        }
+        let Ok(files) = get_package_files(paths, readme_name, repository, package_files)
+            .inspect_err(|e| debug!("failed to get package files at commit {hash}: {e:#}"))
+        else {
+            // A historical checkout may not even have a manifest yet.
+            self.included.insert(hash);
+            return;
+        };
+        let Ok(changes) = repository
+            .changes_of_current_commit()
+            .inspect_err(|e| warn!("failed to get changed files of commit {hash}: {e:#}"))
+        else {
+            self.included.insert(hash);
+            return;
+        };
+        let mut deleted = HashSet::new();
+        for change in changes {
+            if files.contains(&change.path) {
+                self.included.insert(hash);
+                return;
+            }
+            let absolute = repository.directory().join(&change.path);
+            let Ok(path) = absolute.strip_prefix(&paths.package) else {
+                continue;
+            };
+            // Git reports a submodule or directory symlink as one entry,
+            // while Cargo lists the files under it.
+            if !change.deleted
+                && absolute.is_dir()
+                && files.iter().any(|f| f.starts_with(&change.path))
+            {
+                self.included.insert(hash);
+                return;
+            }
+            if change.deleted && !is_generated_package_file(path.as_str()) && path != ".cargo-ok" {
+                deleted.insert(path.to_path_buf());
+            }
+        }
+        if !deleted.is_empty() {
+            for parent in &commit.parents {
+                self.deletions.entry(parent).or_default().push(Deletion {
+                    commit: hash,
+                    files: deleted.clone(),
+                });
+            }
+        }
+    }
+
+    /// The walk can stop before we inspect a deletion's parent. Use the
+    /// released package's files for those parents when available.
+    fn check_remaining_deletions(
+        &mut self,
+        repository: &Repo,
+        package_path: &Utf8Path,
+        released: Option<(&Utf8Path, &PackageFiles)>,
+    ) -> anyhow::Result<()> {
+        if self.deletions.is_empty() {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.deletions);
+        if let Some((path, files)) = released {
+            self.check_deletions(pending.into_values().flatten(), files.get(path));
+        } else {
+            // A tag or commit limit can also bound an unpublished package.
+            // List each parent's files without adding its commit to the diff.
+            for (parent, deletions) in pending {
+                checkout_commit(repository, parent)?;
+                self.check_deletions(deletions, PackageFiles::default().get(package_path));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_deletions(
+        &mut self,
+        deletions: impl IntoIterator<Item = Deletion<'a>>,
+        package_files: anyhow::Result<&[Utf8PathBuf]>,
+    ) {
+        // As for a failed listing of the current commit, keep the changes
+        // when an invalid historical manifest prevents Cargo from deciding.
+        let files = package_files
+            .inspect_err(|error| debug!("cannot list files before deletion: {error:#}"))
+            .ok();
+        for deletion in deletions {
+            if files.is_none_or(|files| {
+                files
+                    .iter()
+                    .any(|file| file.ancestors().any(|path| deletion.files.contains(path)))
+            }) {
+                self.included.insert(deletion.commit);
+            }
+        }
+    }
 }
 
 /// List the files Cargo packages in the current checkout, relative to the
@@ -1101,29 +1204,46 @@ fn target_kinds(package: &Package) -> impl Iterator<Item = &TargetKind> {
 /// Get files that belong to the package.
 /// The paths are relative to the git repo root.
 fn get_package_files(
-    package_path: &Utf8Path,
+    paths: &PackagePaths,
+    readme_name: Option<&str>,
     repository: &Repo,
     package_files: &PackageFiles,
 ) -> anyhow::Result<HashSet<Utf8PathBuf>> {
-    // Get relative path of the crate with respect to the repository because we need to compare
-    // files with the git output.
-    let repository_dir = repository.directory();
+    let package_dir = fs_utils::strip_prefix(&paths.package, repository.directory())?;
+    let repository_dir = fs_utils::canonicalize_utf8(repository.directory())?;
+    let mut files = HashSet::new();
 
-    package_files
-        .get(package_path)?
-        .iter()
-        // filter file generated by `cargo package` that isn't in git.
-        .filter(|file| file.as_str() != CARGO_TOML_ORIG && file.as_str() != CARGO_VCS_INFO)
-        .map(|file| {
-            // Normalize path to handle symbolic links correctly.
-            let file_path = package_path.join(file);
-            let normalized = fs_utils::canonicalize_utf8(&file_path)?;
-            let relative_path = normalized
-                .strip_prefix(repository_dir)
-                .with_context(|| format!("failed to strip {repository_dir} from {normalized}"))?;
-            Ok(relative_path.to_path_buf())
-        })
-        .collect()
+    for file in package_files.get(&paths.package)? {
+        if matches!(file.as_str(), CARGO_TOML_ORIG | CARGO_VCS_INFO) {
+            continue;
+        }
+        let file_path = paths.package.join(file);
+        let normalized = match fs_utils::canonicalize_utf8(&file_path) {
+            Ok(path) => path,
+            // Skip generated names (including a missing Cargo.lock). Only map
+            // an external README when Cargo lists it in this snapshot.
+            Err(_) if !file_path.try_exists()? => {
+                if Some(file.as_str()) == readme_name
+                    && let Some(readme) = &paths.readme
+                    && let Ok(source) = readme.strip_prefix(&repository_dir)
+                    && !source.starts_with(package_dir)
+                {
+                    files.insert(source.to_path_buf());
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        // Git can change either a packaged symlink or its target.
+        let relative = package_dir.join(file);
+        if let Ok(target) = normalized.strip_prefix(&repository_dir)
+            && target != relative
+        {
+            files.insert(target.to_path_buf());
+        }
+        files.insert(relative);
+    }
+    Ok(files)
 }
 
 /// The paths whose history holds a package's changes.

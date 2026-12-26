@@ -587,6 +587,138 @@ async fn update_relocated_workspace_preserves_original_manifests() {
 }
 
 #[test]
+fn update_ignores_commits_that_only_touch_excluded_workspace_member_files() {
+    for readme in ["notes.md", "../README.md"] {
+        let (temp_dir, repo) = released_workspace(
+            &[("one", "version = \"1.0.0\"\nexclude = [\"notes.md\"]\n")],
+            "",
+            "[workspace]\nsemver_check = false\n",
+        );
+        change_package(&repo, "one", "fix: update library");
+        let package = repo.directory().join("one");
+        fs_err::write(package.join(readme), "TODO").unwrap();
+        repo.add_all_and_commit("feat: add notes").unwrap();
+
+        // The notes only become part of the package in this later commit.
+        let manifest = package.join("Cargo.toml");
+        let contents = fs_err::read_to_string(&manifest).unwrap();
+        fs_err::write(
+            manifest,
+            contents.replace("exclude = [\"notes.md\"]", &format!("readme = {readme:?}")),
+        )
+        .unwrap();
+        repo.add_all_and_commit("fix: publish notes").unwrap();
+
+        run_workspace_update(&temp_dir, &repo, None);
+
+        assert_locked_versions(repo.directory(), &[("one", "1.0.1")]);
+        let changelog = fs_err::read_to_string(package.join("CHANGELOG.md")).unwrap();
+        assert!(
+            changelog.contains("update library"),
+            "{readme}: {changelog}"
+        );
+        assert!(changelog.contains("publish notes"), "{readme}: {changelog}");
+        assert!(!changelog.contains("add notes"), "{readme}: {changelog}");
+    }
+}
+
+#[test]
+fn update_counts_only_deletions_of_packaged_member_files() {
+    let (temp_dir, repo) = init_workspace(
+        &[("one", "version = \"1.0.0\"\nexclude = [\"notes.md\"]\n")],
+        "",
+        "[workspace]\nsemver_check = false\n",
+    );
+    for dir in ["project/one", "registry/one"] {
+        let package = temp_dir.path().join(dir);
+        fs_err::write(package.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs_err::write(package.join("notes.md"), "TODO").unwrap();
+    }
+    repo.add_all_and_commit("feat: add binary").unwrap();
+    repo.tag_lightweight("v1.0.0").unwrap();
+
+    fs_err::remove_file(repo.directory().join("one/src/main.rs")).unwrap();
+    repo.add_all_and_commit("fix: remove binary").unwrap();
+    fs_err::remove_file(repo.directory().join("one/notes.md")).unwrap();
+    repo.add_all_and_commit("feat: remove notes").unwrap();
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_patch_release(&repo, "deletions", &["remove binary"]);
+    let changelog = fs_err::read_to_string(repo.directory().join("one/CHANGELOG.md")).unwrap();
+    assert!(!changelog.contains("remove notes"), "{changelog}");
+}
+
+#[test]
+fn update_checks_renames_against_the_package_before_the_move() {
+    let (temp_dir, repo) = released_workspace(
+        &[("one", "version = \"1.0.0\"\nexclude = [\"notes.md\"]\n")],
+        "",
+        "[workspace]\nsemver_check = false\n",
+    );
+    // Keep the package different from the release even after moving the file out.
+    change_package(&repo, "one", "fix: update library");
+    let package = repo.directory().join("one");
+    fs_err::write(package.join("guide.md"), "example").unwrap();
+    repo.add_all_and_commit("fix: add guide").unwrap();
+    fs_err::rename(package.join("guide.md"), package.join("notes.md")).unwrap();
+    repo.add_all_and_commit("fix: move guide").unwrap();
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_patch_release(
+        &repo,
+        "rename",
+        &["update library", "add guide", "move guide"],
+    );
+}
+
+#[test]
+fn update_includes_packaged_member_files_quoted_by_git() {
+    let (temp_dir, repo) = single_package_workspace();
+    repo.git(&["config", "core.quotePath", "true"]).unwrap();
+    fs_err::write(repo.directory().join("one/日本語.txt"), "hello").unwrap();
+    repo.add_all_and_commit("fix: add translation").unwrap();
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_patch_release(&repo, "quoted path", &["add translation"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn update_includes_a_commit_adding_a_packaged_symlink() {
+    let (temp_dir, repo) = single_package_workspace();
+    std::os::unix::fs::symlink("lib.rs", repo.directory().join("one/src/alias.rs")).unwrap();
+    repo.add_all_and_commit("fix: add alias").unwrap();
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_patch_release(&repo, "symlink", &["add alias"]);
+}
+
+#[test]
+fn update_includes_a_commit_updating_a_packaged_submodule() {
+    let (temp_dir, repo) = single_package_workspace();
+    let vendor = repo.directory().join("one/vendor");
+    fs_err::create_dir(&vendor).unwrap();
+    let submodule = Repo::init(&vendor);
+    let released = temp_dir.path().join("registry/one/vendor");
+    fs_err::create_dir(&released).unwrap();
+    fs_err::copy(vendor.join("README.md"), released.join("README.md")).unwrap();
+    repo.add_all_and_commit("feat: add vendor").unwrap();
+    repo.tag_lightweight("v1.0.0").unwrap();
+
+    fs_err::write(vendor.join("README.md"), "Updated").unwrap();
+    submodule.add_all_and_commit("fix: update README").unwrap();
+    repo.add_all_and_commit("fix: update vendor").unwrap();
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_patch_release(&repo, "submodule", &["update vendor"]);
+}
+
+#[test]
 fn update_reuses_package_files_after_source_content_changes() {
     // The three historical snapshots differ only in Rust source contents. Cargo
     // is invoked once for the local history and once for the released source tree.
@@ -907,8 +1039,6 @@ fn single_package_workspace() -> (Utf8TempDir, Repo) {
         "",
         "[workspace]\nsemver_check = false\n",
     );
-    // Converted line endings would make every snapshot differ from the release.
-    repo.git(&["config", "core.autocrlf", "false"]).unwrap();
     // Ignore a global hooks path: its hooks would disable package file list
     // reuse, and it would hide the hooks that tests install in .git/hooks.
     repo.git(&["config", "core.hooksPath", ".git/hooks"])
@@ -984,7 +1114,10 @@ fn update_refreshes_package_files_for_each_historical_snapshot() {
 #[test]
 fn update_detects_readme_changes_outside_the_package() {
     let (temp_dir, repo) = init_workspace(
-        &[("one", "version = \"1.0.0\"\nreadme = \"../README.md\"\n")],
+        &[(
+            "one",
+            "version = \"1.0.0\"\nreadme = \"../README.md\"\nexclude = [\"notes.md\"]\n",
+        )],
         "",
         "[workspace]\nsemver_check = false\n",
     );
@@ -1005,6 +1138,8 @@ fn update_detects_readme_changes_outside_the_package() {
     .unwrap();
     repo.add_all_and_commit("fix: improve documentation")
         .unwrap();
+    fs_err::write(repo.directory().join("one/notes.md"), "TODO").unwrap();
+    repo.add_all_and_commit("feat: add notes").unwrap();
 
     run_workspace_update(&temp_dir, &repo, None);
 
@@ -1012,6 +1147,7 @@ fn update_detects_readme_changes_outside_the_package() {
     let changelog = fs_err::read_to_string(repo.directory().join("one/CHANGELOG.md")).unwrap();
     assert!(changelog.contains("improve documentation"), "{changelog}");
     assert!(!changelog.contains("add README"), "{changelog}");
+    assert!(!changelog.contains("add notes"), "{changelog}");
 }
 
 #[test]
@@ -1597,6 +1733,8 @@ fn init_workspace(
     }
     fs_err::write(project_dir.join("release-plz.toml"), release_plz_toml).unwrap();
     let repo = Repo::init(&project_dir);
+    // Keep historical checkouts byte-for-byte comparable with the LF registry files.
+    repo.git(&["config", "core.autocrlf", "false"]).unwrap();
     (temp_dir, repo)
 }
 

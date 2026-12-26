@@ -35,6 +35,14 @@ pub struct CommitSignatures {
     pub committer_email: String,
 }
 
+/// A repository-relative path changed by a commit. Renames appear as a
+/// deletion and an addition so both paths can be matched independently.
+#[derive(Debug)]
+pub struct CommitFile {
+    pub path: Utf8PathBuf,
+    pub deleted: bool,
+}
+
 /// A commit of [`Repo::parents_at_paths`].
 #[derive(Debug)]
 pub struct HistoryCommit {
@@ -179,15 +187,34 @@ impl Repo {
         Ok(changed_files)
     }
 
-    /// Get files changed in the current commit
+    /// The paths of [`Repo::changes_of_current_commit`], without their status.
     pub fn files_of_current_commit(&self) -> anyhow::Result<HashSet<Utf8PathBuf>> {
-        let output = self.git(&["show", "--oneline", "--name-only", "--pretty=format:"])?;
-        let changed_files = output
-            .lines()
-            .map(str::trim)
-            .map(Utf8PathBuf::from)
-            .collect();
-        Ok(changed_files)
+        Ok(self
+            .changes_of_current_commit()?
+            .into_iter()
+            .map(|file| file.path)
+            .collect())
+    }
+
+    /// Get the UTF-8 paths changed in the current commit and whether they were deleted.
+    pub fn changes_of_current_commit(&self) -> anyhow::Result<Vec<CommitFile>> {
+        // With renames disabled, each status is followed by exactly one path.
+        // Keep paths verbatim, including leading whitespace and non-ASCII bytes.
+        let args = ["show", "--format=", "--name-status", "--no-renames", "-z"];
+        let output = git_output_in_dir(self.directory(), &args, &[], None)?;
+        let mut fields = output.split(|byte| *byte == 0);
+        let mut files = Vec::new();
+        while let Some(status) = fields.next().filter(|s| !s.is_empty()) {
+            let path = fields.next().context("missing path in git show output")?;
+            if let Ok(path) = std::str::from_utf8(path) {
+                files.push(CommitFile {
+                    path: path.into(),
+                    // Combined merge diffs have one status per parent.
+                    deleted: status.contains(&b'D'),
+                });
+            }
+        }
+        Ok(files)
     }
 
     pub fn changes_except_typechanges(&self) -> anyhow::Result<Vec<String>> {
