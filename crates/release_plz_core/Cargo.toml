@@ -38,6 +38,7 @@ regex.workspace = true
 reqwest = { workspace = true, features = ["json", "gzip", "rustls"] }
 reqwest-middleware.workspace = true
 reqwest-retry.workspace = true
+same-file.workspace = true
 secrecy.workspace = true
 serde = { workspace = true, features = ["derive"] }
 tempfile.workspace = true
@@ -59,7 +60,6 @@ fake_package = { path = "../fake_package" }
 
 expect-test.workspace = true
 flate2.workspace = true
-same-file.workspace = true
 tar.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 wiremock.workspace = true

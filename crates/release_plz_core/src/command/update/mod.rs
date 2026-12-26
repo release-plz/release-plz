@@ -4,6 +4,7 @@ mod packages_update;
 mod update_config;
 pub mod update_request;
 pub mod updater;
+mod workspace_changelog;
 
 use crate::{PackagePath, tmp_repo::TempRepo};
 use crate::{fs_utils, root_repo_path_from_manifest_dir};
@@ -48,8 +49,12 @@ pub async fn update(input: &UpdateRequest) -> anyhow::Result<(PackagesUpdate, Te
     let all_packages =
         crate::project::workspace_packages_at(input.cargo_metadata(), input.local_manifest_dir()?)?;
     let all_packages_ref: Vec<&Package> = all_packages.iter().collect();
+    let summary = workspace_changelog::prepare(input, &all_packages, &packages_to_update)?;
     update_manifests(&packages_to_update, local_manifest_path, &all_packages_ref)?;
     update_changelogs(input, &packages_to_update)?;
+    if let Some((path, contents)) = summary {
+        fs_err::write(path, contents).context("cannot write workspace_changelog")?;
+    }
     if !packages_to_update.updates().is_empty() {
         let local_manifest_dir = input.local_manifest_dir()?;
         update_cargo_lock(local_manifest_dir, input.should_update_dependencies())?;

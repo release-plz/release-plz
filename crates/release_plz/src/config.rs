@@ -85,6 +85,10 @@ impl Config {
         }
         let mut update_request =
             update_request.with_default_package_config(default_update_config.into());
+        if !is_changelog_update_disabled && let Some(path) = &self.workspace.workspace_changelog {
+            update_request =
+                update_request.with_workspace_changelog(to_utf8_pathbuf(path.clone())?);
+        }
         for (package, mut update_config) in packages {
             if is_changelog_update_disabled {
                 update_config.common.changelog_update = false.into();
@@ -223,6 +227,11 @@ pub struct Workspace {
     #[serde(default = "default_max_analyze_commits")]
     #[schemars(default = "default_max_analyze_commits")]
     pub max_analyze_commits: Option<u32>,
+    /// # Workspace Changelog
+    /// Write an additional summary of new entries grouped by package.
+    /// Use a separate path relative to the workspace root.
+    /// Example: `workspace_changelog = "CHANGELOG.md"`
+    pub workspace_changelog: Option<PathBuf>,
 }
 
 impl Default for Workspace {
@@ -242,6 +251,7 @@ impl Default for Workspace {
             release_commits: None,
             release_always: None,
             max_analyze_commits: Some(DEFAULT_MAX_ANALYZE_COMMITS),
+            workspace_changelog: None,
         }
     }
 }
@@ -667,6 +677,7 @@ mod tests {
         Config {
             changelog: ChangelogCfg::default(),
             workspace: Workspace {
+                workspace_changelog: None,
                 dependencies_update: Some(false),
                 changelog_config: Some("../git-cliff.toml".into()),
                 allow_dirty: Some(false),
@@ -790,6 +801,7 @@ mod tests {
         let config = Config {
             changelog: ChangelogCfg::default(),
             workspace: Workspace {
+                workspace_changelog: None,
                 dependencies_update: None,
                 changelog_config: Some("../git-cliff.toml".into()),
                 allow_dirty: None,
