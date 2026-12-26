@@ -584,13 +584,41 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 
 #### The `pr_branch_prefix` field
 
-Prefix for the release PR branch. By default, it's set to: `release-plz-`
+The release PR branch name is the prefix (default `release-plz-`) followed by a UTC
+timestamp, for example `release-plz-2024-05-01T20-38-05Z`.
 
-release-plz only manages release PRs whose branch starts with this prefix.
+Set `RELEASE_PLZ_PR_BRANCH_PREFIX` to override this field for `release-pr` and `release`.
+Use the same value for both commands. For example, on a maintenance branch you can run
+
+```sh
+export RELEASE_PLZ_PR_BRANCH_PREFIX=release-plz-v0.4-
+release-plz release-pr
+# After merging the PR and checking out the merge commit
+release-plz release
+```
+
+The prefix must be nonempty and form a valid Git branch name with the timestamp.
+It cannot contain whitespace, `#` or `%`, or start with `-` or `+`. A trailing `/` is allowed.
+
+`release-pr` updates or closes only PRs in the same repository that target the upstream
+branch of the current checkout (or the local branch if it has no upstream) and use the
+exact prefix followed by the timestamp. It leaves manually named PRs,
+forks and branches shared by PRs targeting different branches alone.
+Use distinct prefixes for simultaneous runs to avoid creating the same branch in the same
+second. The prefix does not select a target branch or change how release-plz finds the
+previous package version.
 
 :::warning
-Before changing the prefix, close the old release PR:
-release-plz won't detect it anymore and will open a new one.
+Older versions of `release-pr` ignore the target branch and `RELEASE_PLZ_PR_BRANCH_PREFIX`.
+They can update or close any PR whose source branch starts with the `pr_branch_prefix`
+from the TOML config file. The default `release-plz-` also matches branches starting
+with `release-plz-v0.4-` in the maintenance example above.
+
+Upgrade or pause older jobs before adding a second target. If you roll back, resume
+each job only when its configured prefix cannot match another target's PRs.
+
+Before changing the prefix, close the old release PR. Otherwise, release-plz won't detect
+it and will open a new one.
 :::
 
 #### The `pr_draft` field
@@ -747,9 +775,11 @@ release = false
   To do this, release-plz checks if the latest commit is
   [associated](https://docs.github.com/en/rest/commits/commits?apiVersion=2022-11-28#list-pull-requests-associated-with-a-commit)
   to a release PR.
-  To determine if a PR is a release-pr, release-plz will check if the branch of the PR starts with
-  `release-plz-`. So if you want to create a PR that should trigger a release
-  (e.g. when you fix the CI), use this branch name format (e.g. `release-plz-fix-ci`).
+  Generated branches must match the exact [PR branch prefix](#the-pr_branch_prefix-field).
+  A manually named branch starting with the prefix (for example `release-plz-fix-ci`)
+  can also trigger a release. Reserve that prefix for releases.
+  The PR must come from the same repository and target the branch used by `release-pr`.
+  On a detached HEAD, `release` cannot check the target branch.
   :::
   :::info
   The release pr is opened only when a file of the package is updated.
@@ -764,10 +794,10 @@ release_always = false
 ```
 
 :::info
-Supported on GitHub only.
-Gitea should work when they implement the
-`/repos/{owner}/{repo}/commits/{sha}/pull`
-API (maybe in Gitea 1.22?).
+On Gitea, this requires a server that supports looking up the merged PR for a commit
+via `/repos/{owner}/{repo}/commits/{sha}/pull`.
+When `release_always = false`, keep the release PR branch until `release` has run.
+After you delete the branch, Gitea may no longer return its original name.
 :::
 
 #### The `release_commits` field

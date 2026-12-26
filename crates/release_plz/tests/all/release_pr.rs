@@ -1,12 +1,12 @@
 use crate::helpers::{
     TEST_REGISTRY, assert_cargo_semver_checks_is_installed, assert_locked_versions,
-    cmd::cargo_cmd,
+    cmd::{cargo_cmd, release_plz_cmd},
     package::{PackageType, TestPackage},
     release_pr_stdout, release_stdout,
     test_context::TestContext,
     today,
 };
-use cargo_metadata::semver::Version;
+use cargo_metadata::{camino::Utf8Path, semver::Version};
 use cargo_utils::{CARGO_TOML, LocalManifest, cargo_registries_token_env_var_name};
 
 /// Tag a git-only workspace at 1.0.0, with package manifests that can inherit
@@ -637,6 +637,95 @@ This PR was generated with [release-plz](https://github.com/release-plz/release-
 
     let opened_prs = context.opened_release_prs().await;
     assert_eq!(opened_prs.len(), 0);
+}
+
+#[test]
+fn invalid_pr_branch_prefix_override_is_rejected() {
+    let fixture = Utf8Path::new("../../tests/fixtures/set-version-in-package");
+    let temp_dir = release_plz_core::copy_to_temp_dir(fixture).unwrap();
+    let project = temp_dir.path().join("set-version-in-package");
+    git_cmd::Repo::init(&project);
+    for command in ["release-pr", "release"] {
+        for prefix in ["", " ", "bad..ref", "-option"] {
+            let output = release_plz_cmd(&temp_dir.path().join("target"))
+                .current_dir(&project)
+                .args([
+                    command,
+                    "--git-token",
+                    "test",
+                    "--repo-url",
+                    "https://github.com/test/project",
+                ])
+                .env("RELEASE_PLZ_PR_BRANCH_PREFIX", prefix)
+                .assert()
+                .failure();
+            let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+            assert!(stderr.contains("RELEASE_PLZ_PR_BRANCH_PREFIX"), "{stderr}");
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_pr_scopes_updates_to_the_target_and_exact_prefix() {
+    let context = TestContext::new().await;
+    context.write_release_plz_toml("[workspace]\npr_branch_prefix = 'ci-'\n");
+
+    // An existing release branch for main has the same prefix as the backport.
+    fs_err::write(context.repo_dir().join("README.md"), "# Main\n").unwrap();
+    context
+        .push_to_pr("chore: release", "ci-2024-01-01T00-00-00Z")
+        .await;
+    context.repo.git(&["checkout", "-b", "stable"]).unwrap();
+    context
+        .repo
+        .git(&["push", "-u", "origin", "stable"])
+        .unwrap();
+
+    // Updating this branch would change PRs against both main and stable.
+    let shared = "ci-2024-02-01T00-00-00Z";
+    fs_err::write(context.repo_dir().join("README.md"), "# Shared\n").unwrap();
+    context.push_to_pr("chore: release", shared).await;
+    context.open_pr("chore: backport", shared, "stable").await;
+
+    // A different release on stable uses a longer prefix that starts with ci-.
+    context
+        .release_pr_command(&context.gitea.token)
+        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-beta-")
+        .assert()
+        .success();
+    let other_prs = context.opened_prs("ci-").await;
+    assert_eq!(other_prs.len(), 4);
+    assert!(
+        other_prs
+            .iter()
+            .any(|pr| pr.base.ref_field == "stable" && pr.branch().starts_with("ci-beta-"))
+    );
+
+    // The configured prefix should leave all four PRs alone.
+    context.run_release_pr().success();
+    let prs = context.opened_prs("ci-").await;
+    assert_eq!(prs.len(), 5);
+    let stable = prs
+        .iter()
+        .find(|pr| !other_prs.iter().any(|other| other.number == pr.number))
+        .unwrap();
+    assert_eq!(stable.base.ref_field, "stable");
+
+    fs_err::write(context.repo_dir().join("README.md"), "# Stable\n").unwrap();
+    context.push_all_changes("fix: update stable");
+    context.run_release_pr().success();
+    let updated = context.opened_prs("ci-").await;
+    assert_eq!(updated.len(), 5);
+    for other in other_prs {
+        let pr = updated.iter().find(|pr| pr.number == other.number).unwrap();
+        assert_eq!(pr.head.sha, other.head.sha);
+    }
+    let pr = updated
+        .iter()
+        .find(|pr| pr.number == stable.number)
+        .unwrap();
+    assert!(pr.body.as_ref().unwrap().contains("update stable"));
 }
 
 #[tokio::test]

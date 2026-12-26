@@ -1,4 +1,7 @@
-use std::hash::{BuildHasher, RandomState};
+use std::{
+    collections::HashSet,
+    hash::{BuildHasher, RandomState},
+};
 
 use cargo_metadata::camino::Utf8Path;
 use cargo_metadata::semver::Version;
@@ -16,7 +19,7 @@ use crate::git::forge::{
     ForgeType, GitClient, GitPr, PrEdit, contributors_from_commits, validate_labels,
 };
 use crate::git::github_graphql;
-use crate::pr::{DEFAULT_BRANCH_PREFIX, Pr};
+use crate::pr::{DEFAULT_BRANCH_PREFIX, Pr, validate_branch_prefix};
 use crate::{
     PackagesUpdate, copy_to_temp_dir, new_manifest_dir_path, new_project_root,
     publishable_packages_from_manifest, root_repo_path_from_manifest_dir, update,
@@ -86,7 +89,7 @@ pub struct ReleasePr {
     /// The name of the branch where the changes are implemented.
     pub head_branch: String,
     /// The name of the branch the changes are pulled into.
-    /// It is the default branch of the repository. E.g. `main`.
+    /// It is the target branch of the release. E.g. `main`.
     pub base_branch: String,
     /// Url. Users can open it in the browser to see an html representation of the PR.
     pub html_url: Url,
@@ -125,6 +128,7 @@ pub struct PrPackageRelease {
 ///   are up-to-date.
 #[instrument(skip_all)]
 pub async fn release_pr(input: &ReleasePrRequest) -> anyhow::Result<Option<ReleasePr>> {
+    validate_branch_prefix(&input.branch_prefix)?;
     let manifest_dir = input.update_request.local_manifest_dir()?;
     let original_project_root = root_repo_path_from_manifest_dir(manifest_dir)?;
     anyhow::ensure!(
@@ -195,12 +199,21 @@ async fn open_or_update_release_pr(
     packages_to_update: &PackagesUpdate,
     git_client: &GitClient,
     repo: &Repo,
-    opened_release_prs: &[GitPr],
+    opened_prs: &[GitPr],
     input: &ReleasePrRequest,
 ) -> anyhow::Result<ReleasePr> {
-    // Close all release-plz prs, except one.
-    let old_release_prs = opened_release_prs.iter().skip(1);
-    for pr in old_release_prs {
+    let target = repo.original_branch();
+    // Pushing a head shared by two PRs would update both targets.
+    let shared_heads: HashSet<_> = opened_prs
+        .iter()
+        .filter(|pr| pr.is_same_repo() && pr.base.ref_field != target)
+        .map(GitPr::branch)
+        .collect();
+    let mut release_prs = opened_prs.iter().filter(|pr| {
+        pr.is_release_pr(target, &input.branch_prefix) && !shared_heads.contains(pr.branch())
+    });
+    let current_pr = release_prs.next();
+    for pr in release_prs {
         git_client
             .close_pr(pr.number)
             .await
@@ -221,7 +234,7 @@ async fn open_or_update_release_pr(
         .mark_as_draft(input.draft)
         .with_labels(input.labels.clone())
     };
-    let release_pr = match opened_release_prs.first() {
+    let release_pr = match current_pr {
         Some(opened_pr) => {
             handle_opened_pr(git_client, opened_pr, repo, &new_pr, &input.branch_prefix).await
         }
@@ -248,6 +261,11 @@ async fn handle_opened_pr(
     new_pr: &Pr,
     branch_prefix: &str,
 ) -> Result<ReleasePr, anyhow::Error> {
+    // Check before the fallback that closes a PR if updating it fails.
+    anyhow::ensure!(
+        opened_pr.is_release_pr(repo.original_branch(), branch_prefix),
+        "wrong branch name"
+    );
     let pr_commits = git_client
         .pr_commits(opened_pr.number)
         .await
@@ -256,16 +274,7 @@ async fn handle_opened_pr(
     Ok(if pr_contributors.is_empty() {
         // There are no contributors, so we can force-push
         // in this PR, because we don't care about the git history.
-        match update_pr(
-            git_client,
-            opened_pr,
-            pr_commits.len(),
-            repo,
-            new_pr,
-            branch_prefix,
-        )
-        .await
-        {
+        match update_pr(git_client, opened_pr, pr_commits.len(), repo, new_pr).await {
             Ok(()) => ReleasePr::new(opened_pr, new_pr.base_branch.clone()),
             Err(e) => {
                 tracing::error!(
@@ -313,15 +322,7 @@ async fn update_pr(
     commits_number: usize,
     repository: &Repo,
     new_pr: &Pr,
-    branch_prefix: &str,
 ) -> anyhow::Result<()> {
-    // sanity check to avoid doing bad things on non-release-plz branches
-    anyhow::ensure!(
-        opened_pr.branch().starts_with(branch_prefix)
-            || opened_pr.branch().starts_with(DEFAULT_BRANCH_PREFIX),
-        "wrong branch name"
-    );
-
     // The commit message comes from the new PR, while the branch comes from the opened one:
     // `opened_pr.title` still contains the version calculated by the previous release-plz run,
     // which we are about to replace below.
@@ -508,9 +509,11 @@ mod tests {
 
     use super::*;
     use crate::git::{
-        forge::{Author, Commit, GitForge},
+        forge::{Author, Commit, GitForge, PrBase, PrRepo},
         github_client::GitHub,
     };
+
+    const RELEASE_BRANCH: &str = "release-plz-2024-01-01T00-00-00Z";
 
     fn github_client(server: &MockServer) -> GitClient {
         let github = GitHub::new("owner".into(), "repo".into(), SecretString::from("token"))
@@ -560,7 +563,9 @@ mod tests {
             .mount(server)
             .await;
         let patch_ref = Mock::given(method("PATCH"))
-            .and(path("/repos/owner/repo/git/refs/heads/release-plz-test"))
+            .and(path(format!(
+                "/repos/owner/repo/git/refs/heads/{RELEASE_BRANCH}"
+            )))
             .and(header("authorization", "Bearer token"))
             .and(body_json(json!({"sha": "new-release-sha", "force": true})));
         match patch_status {
@@ -572,9 +577,9 @@ mod tests {
         .mount(server)
         .await;
         Mock::given(method("DELETE"))
-            .and(path_regex(
-                r"^/repos/owner/repo/git/refs/heads/release-plz-test-tmp-\d+$",
-            ))
+            .and(path_regex(format!(
+                r"^/repos/owner/repo/git/refs/heads/{RELEASE_BRANCH}-tmp-\d+$",
+            )))
             .and(header("authorization", "Bearer token"))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
@@ -588,7 +593,7 @@ mod tests {
     }
 
     /// Release PR opened by a previous release-plz run, with `branch` as head.
-    fn opened_pr(branch: &str) -> GitPr {
+    fn opened_pr(branch: &str, base: &str) -> GitPr {
         GitPr {
             user: Author {
                 id: 1,
@@ -599,6 +604,11 @@ mod tests {
             head: Commit {
                 ref_field: branch.into(),
                 sha: "old-release-sha".into(),
+                repo: Some(PrRepo { id: 1 }),
+            },
+            base: PrBase {
+                ref_field: base.into(),
+                repo: Some(PrRepo { id: 1 }),
             },
             title: "chore: release v0.1.0".into(),
             body: Some("release notes".into()),
@@ -698,7 +708,7 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let opened_pr = opened_pr("release-plz-test");
+        let opened_pr = opened_pr(RELEASE_BRANCH, repo.original_branch());
         let new_pr = new_pr(&repo);
         let updated = handle_opened_pr(
             &github_client(&server),
@@ -738,7 +748,7 @@ mod tests {
 
         let error = github_force_push(
             &github_client(&server),
-            "release-plz-test",
+            RELEASE_BRANCH,
             "chore: release v0.2.0",
             &repo,
         )
@@ -747,7 +757,9 @@ mod tests {
         let error = format!("{error:#}");
         assert!(error.contains("failed to force push PR branch"), "{error}");
         assert!(
-            error.contains("failed to update ref heads/release-plz-test with sha new-release-sha"),
+            error.contains(&format!(
+                "failed to update ref heads/{RELEASE_BRANCH} with sha new-release-sha"
+            )),
             "{error}"
         );
         server.verify().await;
@@ -768,7 +780,7 @@ mod tests {
 
         let error = github_force_push(
             &github_client(&server),
-            "release-plz-test",
+            RELEASE_BRANCH,
             "chore: release v0.2.0",
             &repo,
         )
@@ -792,13 +804,12 @@ mod tests {
         let temporary = tempdir().unwrap();
         let repo = Repo::init(temporary.path());
         let server = MockServer::start().await;
-        let opened_pr = opened_pr("main");
+        let opened_pr = opened_pr("release-plz-fix-ci", repo.original_branch());
         let new_pr = new_pr(&repo);
 
-        let error = update_pr(
+        let error = handle_opened_pr(
             &github_client(&server),
             &opened_pr,
-            1,
             &repo,
             &new_pr,
             DEFAULT_BRANCH_PREFIX,
