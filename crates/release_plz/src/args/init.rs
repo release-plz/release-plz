@@ -12,7 +12,7 @@ pub struct Init {
     /// Skip checks for fields required by crates.io, such as `description` and `license`.
     #[arg(long)]
     pub no_toml_check: bool,
-    /// Create a default `release-plz.toml` next to Cargo.toml unless a configuration already exists.
+    /// Create `release-plz.toml` in the current directory unless a configuration already exists there.
     #[arg(long)]
     pub config: bool,
     /// Skip GitHub Actions setup and create only the configuration file.

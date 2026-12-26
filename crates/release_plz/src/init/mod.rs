@@ -5,7 +5,7 @@ use std::io::Write;
 
 use anyhow::Context;
 use cargo_metadata::camino::{Utf8Path, Utf8PathBuf};
-use release_plz_core::{Project, ReleaseMetadata, ReleaseMetadataBuilder, manifest_dir};
+use release_plz_core::{Project, ReleaseMetadata, ReleaseMetadataBuilder};
 use std::collections::HashSet;
 
 use crate::args::{Init, manifest_command::ManifestCommand as _};
@@ -20,10 +20,9 @@ pub fn init(args: &Init) -> anyhow::Result<()> {
     }
 
     // Create a Project instance to check mandatory fields
-    let manifest_path = args.manifest_path();
     let metadata = args.cargo_metadata()?;
     let project = Project::new(
-        &manifest_path,
+        &args.manifest_path(),
         None,
         &HashSet::new(),
         &metadata,
@@ -35,7 +34,7 @@ pub fn init(args: &Init) -> anyhow::Result<()> {
     }
 
     if args.config {
-        config_init::create_default_config(manifest_dir(&manifest_path)?)?;
+        config_init::create_default_config()?;
     }
 
     if args.no_ci {
