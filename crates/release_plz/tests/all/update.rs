@@ -546,6 +546,135 @@ changelog_include = ["core"]
 }
 
 #[tokio::test]
+async fn release_pr_omits_notes_when_all_commits_are_skipped() {
+    let previous = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0]\n\n- Previous release\n";
+    let (body, release, changelog) =
+        dependency_update_pr(previous, "chore(deps): bump support", None).await;
+
+    assert_eq!(changelog, previous);
+    assert!(!body.contains("<details>"), "{body}");
+    assert_eq!(release.title, None);
+    assert_eq!(release.changelog, None);
+}
+
+#[tokio::test]
+async fn release_pr_keeps_existing_notes_for_the_new_version() {
+    let prepared = "# Changelog\n\n## [Unreleased]\n\n## [1.0.1]\n\n- Handwritten notes\n";
+    let (body, release, changelog) =
+        dependency_update_pr(prepared, "fix: bump support", None).await;
+
+    assert_eq!(changelog, prepared);
+    assert!(body.contains("- Handwritten notes"), "{body}");
+    assert_eq!(release.title.as_deref(), Some("[1.0.1]"));
+    assert_eq!(release.changelog.as_deref(), Some("- Handwritten notes"));
+}
+
+#[tokio::test]
+async fn release_pr_keeps_the_full_matching_section_in_a_shared_changelog() {
+    let previous = "# Changelog\n\n## [Unreleased]\n\n- Manual note\n\n## [1.0.0]\n\n- Old notes\n";
+    let template = "## [{{ version }}]\n\n- See [guide]\n\n";
+    let (body, _, changelog) =
+        dependency_update_pr(previous, "fix: bump support", Some(template)).await;
+
+    for note in [
+        "- See [guide]",
+        "[guide]: https://example.com/guide",
+        "- Manual note",
+    ] {
+        assert!(changelog.contains(note), "{changelog}");
+        assert!(body.contains(note), "{body}");
+    }
+    assert!(!body.contains("- Old notes"), "{body}");
+}
+
+#[tokio::test]
+async fn release_pr_uses_the_new_entry_in_a_shared_changelog() {
+    let previous = "# Changelog\n\n## [Unreleased]\n\n## [1.0.1]\n\n- Release support\n";
+    for template in [
+        "## `{{ package }}` - [{{ version }}]\n\n- New notes",
+        "## [{{ version }}]\n\n- New notes",
+    ] {
+        let (body, _, changelog) =
+            dependency_update_pr(previous, "fix: bump support", Some(template)).await;
+        assert!(changelog.contains("- Release support"), "{changelog}");
+        assert!(body.contains("- New notes"), "{body}");
+        assert!(!body.contains("- Release support"), "{body}");
+    }
+}
+
+async fn dependency_update_pr(
+    previous: &str,
+    commit: &str,
+    shared_template: Option<&str>,
+) -> (String, release_plz_core::ReleaseInfo, String) {
+    let (_temp_dir, repo) = init_workspace(
+        &[
+            ("support", "version = \"1.0.1\"\n"),
+            (
+                "consumer",
+                "version = \"1.0.0\"\n[dependencies]\nsupport = { path = \"../support\", version = \"1.0\" }\n",
+            ),
+        ],
+        "",
+        "",
+    );
+    let shared_path = shared_template.map(|_| "CHANGELOG.md");
+    let changelog = repo
+        .directory()
+        .join(shared_path.unwrap_or("consumer/CHANGELOG.md"));
+    fs_err::write(&changelog, previous).unwrap();
+    repo.add_all_and_commit("chore: release").unwrap();
+    repo.tag_lightweight("consumer-v1.0.0").unwrap();
+    repo.tag_lightweight("support-v1.0.1").unwrap();
+
+    let manifest = repo.directory().join("consumer/Cargo.toml");
+    let contents = fs_err::read_to_string(&manifest).unwrap();
+    fs_err::write(manifest, contents.replace("\"1.0\"", "\"1.0.1\"")).unwrap();
+    repo.add_all_and_commit(commit).unwrap();
+
+    let mut config: git_cliff_core::config::Config = r"
+        [changelog]
+        render_always = false
+        [git]
+        commit_parsers = [
+            { message = '^chore\(deps\)', skip = true },
+            { message = '^fix', group = 'Fixed' },
+        ]
+    "
+    .parse()
+    .unwrap();
+    if let Some(template) = shared_template {
+        config.changelog.body = template.to_string();
+        config.changelog.footer = Some("\n\n[guide]: https://example.com/guide\n".to_string());
+    }
+    let metadata = locked_metadata(repo.directory());
+    let request = release_plz_core::update_request::UpdateRequest::new(metadata)
+        .unwrap()
+        .with_default_package_config(release_plz_core::UpdateConfig {
+            git_only: Some(true),
+            semver_check: false,
+            changelog_path: shared_path.map(Into::into),
+            ..Default::default()
+        })
+        .with_changelog_req(release_plz_core::ChangelogRequest {
+            changelog_config: Some(config),
+            ..Default::default()
+        });
+
+    let (updates, _) = release_plz_core::update(&request).await.unwrap();
+    let body = release_plz_core::Pr::new("main", &updates, true, "release-", None, None)
+        .unwrap()
+        .body;
+
+    assert!(body.contains("`consumer`: 1.0.0 -> 1.0.1"), "{body}");
+    (
+        body,
+        updates.releases().remove(0),
+        fs_err::read_to_string(changelog).unwrap(),
+    )
+}
+
+#[tokio::test]
 async fn update_relocated_workspace_preserves_original_manifests() {
     let (temp_dir, repo) = released_workspace(
         &[

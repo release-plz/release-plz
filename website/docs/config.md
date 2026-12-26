@@ -549,13 +549,13 @@ The default PR body template is the following:
 pr_body = """
 {% set changes %}
 {%- for release in releases %}
-{%- if release.title and release.changelog %}{% if releases | length > 1 %}
+{%- if release.changelog %}{% if releases | length > 1 %}
 ## `{{ release.package }}`
 {% endif %}
 <blockquote>
 
-## {{ release.title }}
-
+{% if release.title %}## {{ release.title }}
+{% endif %}
 {{ release.changelog }}
 </blockquote>{% endif %}
 {% endfor %}
@@ -572,7 +572,7 @@ pr_body = """
 ```text
 {{ release.breaking_changes }}
 ```{% endif %}{% endfor %}
-{% if changes %}
+{% if changes | trim %}
 <details><summary><i><b>Changelog</b></i></summary><p>
 {{ changes }}
 </p></details>
@@ -1260,6 +1260,13 @@ Postprocessors use the same syntax as commit preprocessors, so check the section
 #### The `commit_parsers` field
 
 An array of parsers allowing to group and skip commits.
+
+Setting `skip = true` excludes a commit from the changelog.
+The commit can still trigger a version bump.
+If all commits are skipped and the new version has no changelog entry,
+the release PR still lists the version bump and the git release receives an empty
+`{{ changelog }}` value.
+Use [`release_commits`](#the-release_commits-field) to control which commits trigger an update.
 
 Parsers are evaluated in order. By default, processing stops at the first matching parser.
 Set `continue = true` on a parser to apply subsequent parsers to the same commit.
