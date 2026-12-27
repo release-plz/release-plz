@@ -7,6 +7,9 @@ use release_plz_core::{
 use crate::helpers::{assert_locked_versions, cmd::release_plz_cmd, test_context::run_set_version};
 
 fn project(fixture: &str) -> (Utf8TempDir, Utf8PathBuf) {
+    // Copy the checked-in fixture to `<tempdir>/<fixture>`. The tests create a git repo, write
+    // config files and update versions, so a fresh copy keeps the original fixture unmodified
+    // and the tests isolated from each other.
     let dir = copy_to_temp_dir(&Utf8Path::new("../../tests/fixtures").join(fixture)).unwrap();
     git_cmd::Repo::init(dir.path());
     let project = dir.path().join(fixture);
