@@ -12,10 +12,11 @@ jobs:
     name: Release-plz release
     runs-on: ubuntu-26.04
     if: ${{ github.repository_owner == 'release-plz' }}
+    # Only this job should match the crates.io trusted publisher.
     environment: release-plz
     permissions:
       contents: read
-      id-token: write # Required for trusted publishing
+      id-token: write # GitHub App authentication and crates.io trusted publishing
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,54 +25,17 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         run: rustup update stable
-      # Generating a GitHub token, so that PRs and tags created by
-      # the release-plz-action can trigger actions workflows.
-      - name: Generate GitHub token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      # Use an App token so tags and releases trigger downstream workflows.
+      - name: Generate GitHub App token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: generate-token
         with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          # pull-requests permission is not needed for the `release` command, so restricting it to contents only
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          # Reading public PRs requires no extra App permission.
           permission-contents: write
       - name: Run release-plz
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
-        env:
-          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
-
-  release-plz-pr:
-    name: Release-plz PR
-    runs-on: ubuntu-26.04
-    if: ${{ github.repository_owner == 'release-plz' }}
-    environment: release-plz
-    permissions:
-      contents: read
-    concurrency:
-      group: release-plz-${{ github.ref }}
-      cancel-in-progress: false
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup update stable
-      # Generating a GitHub token, so that PRs and tags created by
-      # the release-plz-action can trigger actions workflows.
-      - name: Generate GitHub token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: generate-token
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-      - name: Run release-plz
-        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
-        with:
-          command: release-pr
         env:
           GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
