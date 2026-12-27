@@ -65,6 +65,15 @@ export default function Home() {
     >
       <HomepageHeader />
       <main>
+        <p className="container text--center padding-top--lg margin-bottom--none">
+          <Link
+            className="text--bold"
+            to="https://github.com/release-plz/action/network/dependents"
+          >
+            1,000+ repositories
+          </Link>{" "}
+          use the release-plz GitHub Action.
+        </p>
         <HomepageFeatures />
       </main>
       <QuickStartSection />
