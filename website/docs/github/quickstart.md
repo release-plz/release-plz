@@ -21,7 +21,13 @@ Follow the steps below to set up the GitHub Action.
 
    ![workflow permission](../assets/workflow_permissions.png)
 
-## 2. Choose how to authenticate with the registry {/*#2-set-the-cargo_registry_token-secret*/}
+<!-- Preserve links from the CLI's empty-token error. -->
+<div
+  id="2-set-the-cargo_registry_token-secret"
+  style={{ scrollMarginTop: "var(--ifm-navbar-height)" }}
+/>
+
+## 2. Choose how to authenticate with the registry
 
 Choose one method. Both jobs still need `GITHUB_TOKEN` to access GitHub.
 
