@@ -19,14 +19,6 @@ With `--no-ci`, release-plz skips the GitHub prompts and doesn't require the Git
 If `init` finds a [supported configuration file](../config.md) in the current directory
 (`release-plz.toml`, `.release-plz.toml`, or `.config/release-plz.toml`),
 it prints the path and leaves the file in place.
-If the path is a broken symlink, `init` leaves the link in place and reports an error.
-
-`init` doesn't support concurrent changes to configuration files. After creating
-`release-plz.toml`, it checks each alternate path once more. If it finds another config,
-it reports an error and keeps both files. It can miss a file created after it checks that path.
-
-After a conflict or interruption, check which configuration will apply before releasing.
-By default, `release-plz.toml` takes precedence over both hidden files, even if you rerun `init`.
 
 If your `Cargo.toml` is elsewhere, use `--manifest-path` to select the Rust project.
 For example, run this command from the repository root for a project in `rust/`.
