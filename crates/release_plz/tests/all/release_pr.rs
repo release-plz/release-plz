@@ -697,9 +697,9 @@ async fn release_plz_should_set_custom_pr_details() {
 
     let config = r#"
 [workspace]
-pr_name = "release{% if package and version %} {{ package }} v{{ version }}{% endif %} for {{ branch }}"
+pr_name = "release{% if package and version %} {{ package }} v{{ version }}{% endif %} for {{ base_branch }}"
 pr_body = """
-Target branch: {{ branch }}
+Base branch: {{ base_branch }}
 {%- for release in releases %}
 {% if release.title %}
 ### {{release.title}}
@@ -727,7 +727,7 @@ Changes:
         opened_prs[0].body.as_ref().unwrap().trim(),
         format!(
             r"
-Target branch: {base_branch}
+Base branch: {base_branch}
 
 ### [0.1.0](https://localhost:3000/{username}/{package}/releases/tag/v0.1.0) - {today}
 

@@ -1,6 +1,6 @@
 use crate::{
     PackagesUpdate, ReleaseInfo,
-    tera::{BRANCH_VAR, PACKAGE_VAR, RELEASES_VAR, VERSION_VAR, render_template},
+    tera::{BASE_BRANCH_VAR, PACKAGE_VAR, RELEASES_VAR, VERSION_VAR, render_template},
 };
 use chrono::SecondsFormat;
 
@@ -98,7 +98,7 @@ fn release_branch(prefix: &str) -> String {
 
 fn pr_context(base_branch: &str) -> tera::Context {
     let mut context = tera::Context::new();
-    context.insert(BRANCH_VAR, base_branch);
+    context.insert(BASE_BRANCH_VAR, base_branch);
     context
 }
 
