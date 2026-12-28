@@ -38,7 +38,8 @@ and GitHub rejects a locked commit once it's no longer reachable from that branc
           toolchain: stable
 ```
 
-Then run these commands from your repository root with the [GitHub CLI](https://cli.github.com/):
+Then run these commands from your repository root with the [GitHub CLI](https://cli.github.com/).
+If you chose a different workflow filename in the quickstart, replace `release-plz.yml` with it.
 
 ```sh
 gh extension install github/gh-actions-lock
