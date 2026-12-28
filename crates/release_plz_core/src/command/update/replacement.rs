@@ -160,7 +160,7 @@ impl ReplacementPlan {
         let manifest_dir = update_request.local_manifest_dir()?;
         let repo_root =
             fs_utils::canonicalize_utf8(&root_repo_path_from_manifest_dir(manifest_dir)?)?;
-        // Same date as the changelog.
+        // The changelog uses the same default.
         let date = update_request
             .changelog_req()
             .release_date
@@ -171,7 +171,9 @@ impl ReplacementPlan {
             let previous_version = update.registry_version.as_ref().unwrap_or(&package.version);
             // The changelog already has the entry of this version, with its own date.
             // This can happen when a release PR was merged but the package isn't published yet.
-            let is_in_changelog = update.version == package.version
+            // Without a changelog configuration, `new_changelog_entry` is always `None`.
+            let is_in_changelog = update_request.changelog_req().changelog_config.is_some()
+                && update.version == package.version
                 && update.changelog.is_some()
                 && update.new_changelog_entry.is_none();
             for replacement in replacements {

@@ -1084,6 +1084,7 @@ skips the replacements that use `date`. Without a changelog, `date` is always th
 Release-plz checks the replacements before it edits any file.
 If a file doesn't exist or the number of matches is wrong, it stops with an error and edits no file.
 A replacement in a `Cargo.toml` or changelog file is checked again after release-plz updates that file.
+If this second check fails, the manifests and the changelogs are already updated.
 The `release-plz release-pr` command doesn't see the untracked files that git ignores.
 
 #### The `semver_check` field (`package` section)

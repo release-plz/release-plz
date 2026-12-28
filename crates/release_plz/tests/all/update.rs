@@ -1057,6 +1057,13 @@ fn nested_workspace_with_web_files() -> (Utf8TempDir, Repo, Utf8PathBuf) {
 #[tokio::test]
 async fn update_relocated_workspace_applies_replacements_to_the_copy_only() {
     let (temp_dir, repo, workspace_dir) = nested_workspace_with_web_files();
+    // The version is already bumped and the request has no changelog configuration.
+    // The changelog doesn't contain the version yet, so `date` is replaced.
+    let manifest_path = workspace_dir.join("one/Cargo.toml");
+    let manifest = fs_err::read_to_string(&manifest_path).unwrap();
+    fs_err::write(manifest_path, manifest.replace("1.0.0", "1.1.0")).unwrap();
+    generate_lockfile(&workspace_dir);
+    repo.add_all_and_commit("chore: bump one").unwrap();
     let metadata = locked_metadata(&workspace_dir);
     let copied = release_plz_core::copy_to_temp_dir(repo.directory()).unwrap();
     let copied_project = copied.path().join("project");
@@ -1064,7 +1071,7 @@ async fn update_relocated_workspace_applies_replacements_to_the_copy_only() {
     let replacement = release_plz_core::Replacement {
         file: "../web/package.json".into(),
         search: "1.0.0".to_string(),
-        replace: "{{ version }}".to_string(),
+        replace: "{{ version }} {{ date }}".to_string(),
         min: 1,
         max: Some(1),
     };
@@ -1074,6 +1081,10 @@ async fn update_relocated_workspace_applies_replacements_to_the_copy_only() {
         .unwrap()
         .with_registry_manifest_path(&temp_dir.path().join("registry/Cargo.toml"))
         .unwrap()
+        .with_changelog_req(release_plz_core::ChangelogRequest {
+            release_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 2),
+            changelog_config: None,
+        })
         .with_default_package_config(update_config.clone())
         .with_package_config(
             "one",
@@ -1088,7 +1099,7 @@ async fn update_relocated_workspace_applies_replacements_to_the_copy_only() {
 
     assert_eq!(
         fs_err::read_to_string(copied_project.join("web/package.json")).unwrap(),
-        PACKAGE_JSON.replace("1.0.0", "1.1.0")
+        PACKAGE_JSON.replace("1.0.0", "1.1.0 2026-01-02")
     );
     repo.is_clean().unwrap();
 }
