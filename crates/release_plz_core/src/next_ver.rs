@@ -415,6 +415,7 @@ pub struct UpdateResult {
     /// New changelog.
     pub changelog: Option<String>,
     pub semver_check: SemverCheck,
+    /// Just the entry generated for this package, if any.
     pub new_changelog_entry: Option<String>,
     /// The last released/published version from the registry.
     /// This is set when the local version was already bumped (higher than registry version)
@@ -425,10 +426,21 @@ pub struct UpdateResult {
 }
 
 impl UpdateResult {
-    pub fn last_changes(&self) -> anyhow::Result<Option<ChangelogRelease>> {
-        match &self.changelog {
-            Some(c) => changelog_parser::last_release_from_str(c),
+    pub fn changelog_release(&self) -> anyhow::Result<Option<ChangelogRelease>> {
+        let full_release = match &self.changelog {
+            Some(changelog) => changelog_parser::release_for_version(changelog, &self.version),
             None => Ok(None),
+        };
+        let Some(entry) = &self.new_changelog_entry else {
+            return full_release;
+        };
+
+        // A custom heading can leave another package's section as the only match.
+        // Keep footer links from the full file only when both lookups agree.
+        let generated = changelog_parser::release_for_version(entry, &self.version);
+        match (generated, full_release) {
+            (Ok(Some(_)), Ok(Some(release))) => Ok(Some(release)),
+            (generated, _) => generated,
         }
     }
 }

@@ -1,5 +1,5 @@
 use anyhow::Context;
-use cargo_metadata::camino::Utf8Path;
+use cargo_metadata::{camino::Utf8Path, semver::Version};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -64,13 +64,23 @@ fn parse_header_fallback_strategy(changelog: &str) -> Option<String> {
     None
 }
 
-pub fn last_changes(changelog: &Utf8Path) -> anyhow::Result<Option<String>> {
+pub fn changes_for_version(
+    changelog: &Utf8Path,
+    version: &Version,
+) -> anyhow::Result<Option<String>> {
     let changelog = fs_err::read_to_string(changelog).context("can't read changelog file")?;
-    last_changes_from_str(&changelog)
+    Ok(release_for_version(&changelog, version)?.map(|release| release.notes))
 }
 
-pub fn last_changes_from_str(changelog: &str) -> anyhow::Result<Option<String>> {
-    map_last_release(changelog, |release| release.notes.to_string())
+/// A version bump can leave the changelog unchanged if all commits were skipped.
+pub fn release_for_version(
+    changelog: &str,
+    version: &Version,
+) -> anyhow::Result<Option<ChangelogRelease>> {
+    let releases = parse_changelog::parse(changelog).context("can't parse changelog")?;
+    Ok(releases
+        .get(version.to_string().as_str())
+        .map(ChangelogRelease::from_release))
 }
 
 pub fn last_version_from_str(changelog: &str) -> anyhow::Result<Option<String>> {
@@ -122,8 +132,37 @@ impl ChangelogRelease {
 mod tests {
     use super::*;
 
-    fn last_changes_from_str_test(changelog: &str) -> String {
-        last_changes_from_str(changelog).unwrap().unwrap()
+    #[test]
+    fn release_matches_the_exact_version_in_a_shared_changelog() {
+        let changelog = "\
+## [Unreleased]
+Pending
+
+## Release 1.2.30
+Other package
+
+## [v1.2.3-rc.1+build.2](https://example.com) - 2026-01-01
+Current
+
+## [1.2.3-rc.1]
+
+## Version 1.2.2
+Old
+";
+        let find =
+            |version: &str| release_for_version(changelog, &version.parse().unwrap()).unwrap();
+        let release = find("1.2.3-rc.1+build.2").unwrap();
+        assert_eq!(
+            release.title(),
+            "[v1.2.3-rc.1+build.2](https://example.com) - 2026-01-01"
+        );
+        assert_eq!(release.notes(), "Current");
+        assert_eq!(find("1.2.30").unwrap().notes(), "Other package");
+        assert_eq!(find("1.2.3-rc.1").unwrap().notes(), "");
+        assert_eq!(find("1.2.2").unwrap().notes(), "Old");
+        for missing in ["1.2.3", "1.2.3-rc", "1.2.3-rc.1+build.1"] {
+            assert!(find(missing).is_none(), "{missing}");
+        }
     }
 
     #[test]
@@ -257,12 +296,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - improved error message
 ";
-        let changes = last_changes_from_str_test(changelog);
+        let changes = last_release_from_str(changelog).unwrap().unwrap();
         let expected_changes = "\
 ### Added
 
 - Add function to retrieve default branch (#372)";
-        assert_eq!(changes, expected_changes);
+        assert_eq!(changes.notes(), expected_changes);
     }
 
     #[test]
@@ -287,11 +326,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - improved error message
 ";
-        let changes = last_changes_from_str_test(changelog);
+        let changes = last_release_from_str(changelog).unwrap().unwrap();
         let expected_changes = "\
 ### Added
 
 - Add function to retrieve default branch (#372)";
-        assert_eq!(changes, expected_changes);
+        assert_eq!(changes.notes(), expected_changes);
     }
 }

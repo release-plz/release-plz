@@ -93,26 +93,18 @@ impl PackagesUpdate {
         self.updates
             .iter()
             .map(|(package, update)| {
-                let default_result = match &update.new_changelog_entry {
-                    Some(entry) => (None, Some(entry.clone())),
-                    None => (None, None),
-                };
-                let (changelog_title, changelog_notes) = match update.last_changes() {
-                    Err(e) => {
-                        warn!(
-                            "can't determine changes in changelog of package {}: {e:?}",
-                            package.name
-                        );
-                        default_result
-                    }
-                    Ok(Some(c)) => (Some(c.title().to_string()), Some(c.notes().to_string())),
-                    Ok(None) => {
-                        warn!(
-                            "no changes detected in changelog of package {}",
-                            package.name
-                        );
-                        default_result
-                    }
+                let release = update.changelog_release().unwrap_or_else(|e| {
+                    warn!(
+                        "can't determine changes in changelog of package {}: {e:?}",
+                        package.name
+                    );
+                    None
+                });
+                let (changelog_title, changelog_notes) = match release {
+                    Some(c) => (Some(c.title().to_string()), Some(c.notes().to_string())),
+                    // Custom templates can format the version differently. Only use
+                    // the entry generated for this package as a fallback.
+                    None => (None, update.new_changelog_entry.clone()),
                 };
 
                 let (semver_check, breaking_changes) = match &update.semver_check {

@@ -680,7 +680,7 @@ async fn release_package_if_needed(
         return Ok(None);
     }
 
-    let changelog = last_changelog_entry(input, package);
+    let changelog = changelog_entry(input, package);
     let prs = prs_from_text(&changelog);
     let release_info = ReleaseInfo {
         package,
@@ -1266,24 +1266,24 @@ fn release_body(
 }
 
 /// Return an empty string if not found.
-fn last_changelog_entry(req: &ReleaseRequest, package: &Package) -> String {
+fn changelog_entry(req: &ReleaseRequest, package: &Package) -> String {
     let changelog_update = req.get_package_config(&package.name).changelog_update;
     if !changelog_update {
         return String::new();
     }
     let changelog_path = req.changelog_path(package);
-    match changelog_parser::last_changes(&changelog_path) {
+    match changelog_parser::changes_for_version(&changelog_path, &package.version) {
         Ok(Some(changes)) => changes,
         Ok(None) => {
             warn!(
-                "{}: last change not found in changelog at path {:?}. The git release body will be empty.",
-                package.name, &changelog_path
+                "{}: no changelog entry for version {} in {:?}",
+                package.name, package.version, &changelog_path
             );
             String::new()
         }
         Err(e) => {
             warn!(
-                "{}: failed to parse changelog at path {:?}: {:?}. The git release body will be empty.",
+                "{}: failed to parse changelog at path {:?}: {:?}",
                 package.name, &changelog_path, e
             );
             String::new()
@@ -1497,6 +1497,37 @@ mod tests {
         assert_eq!(result.releases.len(), 2);
     }
 
+    async fn assert_release_body(server: &MockServer, expected: &str) {
+        let requests = server.received_requests().await.unwrap();
+        let release_request = requests
+            .iter()
+            .find(|request| request.url.path() == "/repos/owner/repo/releases")
+            .unwrap();
+        let body = release_request.body_json::<serde_json::Value>().unwrap();
+        assert_eq!(body["body"], expected);
+    }
+
+    #[tokio::test]
+    async fn release_omits_notes_and_prs_from_other_versions() {
+        let server = MockServer::start().await;
+        let (_temporary, repo, request) = release_fixture(&server);
+        fs_err::write(
+            repo.directory().join(CHANGELOG_FILENAME),
+            "# Changelog\n\n## [Unreleased]\n\nPending\n\n\
+             ## [0.1.0-rc.1]\n\n- Fix (https://github.com/owner/repo/pull/42)\n",
+        )
+        .unwrap();
+        repo.add_all_and_commit("chore: release").unwrap();
+        let head = repo.current_commit_hash().unwrap();
+        mock_release_pr(&server, &head, None).await;
+        mock_git_release(&server, &head, 201).await;
+
+        let result = release(&request).await.unwrap().unwrap();
+
+        assert_eq!(result.releases[0].prs, []);
+        assert_release_body(&server, "").await;
+    }
+
     #[tokio::test]
     async fn release_fetches_contributors_only_for_custom_body() {
         for custom_body in [false, true] {
@@ -1535,18 +1566,12 @@ mod tests {
             let result = release(&request).await.unwrap().unwrap();
 
             assert_eq!(result.releases[0].prs, prs_from_text(changelog));
-            let requests = server.received_requests().await.unwrap();
-            let release_request = requests
-                .iter()
-                .find(|request| request.url.path() == "/repos/owner/repo/releases")
-                .unwrap();
-            let body = release_request.body_json::<serde_json::Value>().unwrap();
             let expected = if custom_body {
                 format!("Thanks @contributor!\n{changelog}")
             } else {
                 changelog.to_owned()
             };
-            assert_eq!(body["body"], expected);
+            assert_release_body(&server, &expected).await;
         }
     }
 
