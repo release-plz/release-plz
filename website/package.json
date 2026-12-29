@@ -33,7 +33,7 @@
         "@docusaurus/module-type-aliases": "^3.6.1",
         "markdownlint-cli": "^0.50.0",
         "sharp": "0.35.6",
-        "tsx": "4.23.16"
+        "tsx": "4.23.17"
     },
     "browserslist": {
         "production": [
