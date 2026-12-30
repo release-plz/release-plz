@@ -217,6 +217,37 @@ impl Repo {
         Ok(())
     }
 
+    pub fn push_with_options(&self, obj: &str, push_options: &[String]) -> anyhow::Result<()> {
+        let mut args = vec!["push".to_string(), self.original_remote.clone()];
+        args.push(obj.to_string());
+        args.extend(Self::push_option_args(push_options));
+        self.git(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        Ok(())
+    }
+
+    pub fn force_push_with_options(
+        &self,
+        obj: &str,
+        push_options: &[String],
+    ) -> anyhow::Result<()> {
+        let mut args = vec![
+            "push".to_string(),
+            self.original_remote.clone(),
+            obj.to_string(),
+            "--force-with-lease".to_string(),
+        ];
+        args.extend(Self::push_option_args(push_options));
+        self.git(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            .with_context(|| format!("failed to force-push {obj}"))?;
+        Ok(())
+    }
+
+    fn push_option_args(push_options: &[String]) -> impl Iterator<Item = String> + '_ {
+        push_options
+            .iter()
+            .flat_map(|option| ["-o".to_string(), option.clone()])
+    }
+
     pub fn fetch(&self, obj: &str) -> anyhow::Result<()> {
         self.git(&["fetch", &self.original_remote, obj])
             .with_context(|| format!("failed to fetch {obj}"))?;

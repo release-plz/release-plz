@@ -37,7 +37,7 @@ async fn run(args: CliArgs) -> anyhow::Result<()> {
         }
         Command::ReleasePr(cmd_args) => {
             anyhow::ensure!(
-                cmd_args.update.git_token.is_some(),
+                cmd_args.update.has_git_credentials()?,
                 "please provide the git token with the --git-token cli argument."
             );
             let cargo_metadata = cmd_args.update.cargo_metadata()?;
