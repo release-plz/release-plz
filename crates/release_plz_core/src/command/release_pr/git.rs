@@ -73,11 +73,15 @@ impl GitRepo {
     /// NOTE: This version isn't actually used for anything, we extract the package version from
     /// the Cargo.toml for packages, so if tag "v0.1.5" points to a commit where the Cargo.toml
     /// within that tree that has version 0.1.4, we use 0.1.4 for the package version
+    ///
+    /// Tags above `max_version`, the package's current version, are ignored: a release can't be
+    /// newer than the code it was made from. This keeps apart packages that share a tag template.
     #[instrument(skip(release_tag_regex, self))]
     pub fn get_release_tag(
         &self,
         release_tag_regex: &Regex,
         package_name: &str,
+        max_version: &Version,
     ) -> anyhow::Result<Option<(String, Version)>> {
         // get the tags for this repo
         let tags = self
@@ -117,7 +121,9 @@ impl GitRepo {
         // cargo registry.
         release_tags.sort_by(|a, b| b.1.cmp(&a.1));
 
-        Ok(release_tags.into_iter().next())
+        Ok(release_tags
+            .into_iter()
+            .find(|(_, version)| version <= max_version))
     }
 
     /// Get the commit associated with the tag (either an annotated tag, or a lightweight tag)
@@ -250,5 +256,34 @@ impl Drop for GitWorkTree {
 impl GitWorkTree {
     pub fn path(&self) -> &Path {
         self.worktree.path()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs_utils::Utf8TempDir;
+    use crate::release_regex::get_release_regex;
+
+    #[test]
+    fn packages_sharing_a_tag_template_find_their_own_release_tag() {
+        let dir = Utf8TempDir::new().unwrap();
+        let repo = git_cmd::Repo::init(dir.path());
+        for tag in ["schema-v1.36.0", "schema-v2.0.0-beta.4", "schema-v2.0.0"] {
+            repo.tag_lightweight(tag).unwrap();
+        }
+        let repo = GitRepo::open(dir.path()).unwrap();
+        let regex = get_release_regex("schema-v{{ version }}", "ignored").unwrap();
+        let latest = |version: &str| {
+            let version = Version::parse(version).unwrap();
+            let (tag, _) = repo
+                .get_release_tag(&regex, "ignored", &version)
+                .unwrap()
+                .unwrap();
+            tag
+        };
+
+        assert_eq!(latest("1.36.0"), "schema-v1.36.0");
+        assert_eq!(latest("2.0.0-beta.4"), "schema-v2.0.0-beta.4");
     }
 }

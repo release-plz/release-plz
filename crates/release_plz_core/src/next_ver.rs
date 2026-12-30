@@ -141,7 +141,7 @@ fn process_git_only_package(
     );
 
     let Some((release_tag, version)) = unreleased_project_repo
-        .get_release_tag(&release_regex, &package.name)
+        .get_release_tag(&release_regex, &package.name, &package.version)
         .context("get release tag")?
     else {
         info!(
