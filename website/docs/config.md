@@ -144,6 +144,7 @@ the following sections:
   - [`publish_all_features`](#the-publish_all_features-field-package-section)
     — Pass `--all-features` to `cargo publish`.
   - [`release`](#the-release-field-package-section) - Enable the processing of this package.
+  - [`replacements`](#the-replacements-field) - Update the version in other files.
   - [`semver_check`](#the-semver_check-field-package-section) — Run [cargo-semver-checks].
   - [`semver_check_features`](#the-semver_check_features-field-package-section) — Feature sets
     to check with [cargo-semver-checks].
@@ -1007,6 +1008,84 @@ Overrides the [`workspace.publish_all_features`](#the-publish_all_features-field
 #### The `release` field (`package` section)
 
 Overrides the [`workspace.release`](#the-release-field) field.
+
+#### The `replacements` field
+
+Search and replace text in files when release-plz changes the version of the package.
+Use it to keep the version in files that release-plz doesn't know,
+for example `CITATION.cff`, or the `package.json` file of a JavaScript package in a Rust workspace.
+
+`replacements` is an array of tables, available in the `[[package]]` section only.
+Each table has these fields:
+
+- `file`: path of the file to edit, relative to the directory of the workspace `Cargo.toml` file.
+  Use `/` as path separator.
+  The path can contain `..`, but the file must be inside the git repository.
+  This includes the target of a symbolic link.
+- `search`: [regex](https://docs.rs/regex/latest/regex/#syntax) that matches the text to replace.
+  `^` and `$` match at the start and at the end of each line, `\A` and `\z` of the file.
+- `replace`: the new text. It is a [Tera](https://keats.github.io/tera/docs/) template.
+  The available variables are:
+  - `package`: name of the package.
+  - `version`: new version of the package.
+  - `previous_version`: version of the package before the update.
+    If the version in the `Cargo.toml` file was already changed before you ran release-plz,
+    it is the last released version.
+  - `date`: date of the release, in the `YYYY-MM-DD` format.
+    It is the current UTC date, or the value of the `--release-date` option.
+
+  You can use the capture groups of `search` with the `${1}` or `${name}` syntax.
+  A group that doesn't exist is replaced with an empty text.
+  To write a literal `$`, write `$$`.
+- `min` (optional, default: `1`): minimum number of matches of `search` in the file.
+- `max` (optional, default: no maximum): maximum number of matches of `search` in the file.
+- `exactly` (optional): exact number of matches of `search` in the file.
+  It cannot be used together with `min` or `max`.
+
+Example: update the version and the date of a `CITATION.cff` file:
+
+```toml
+[[package]]
+name = "my_package"
+replacements = [
+  { file = "CITATION.cff", search = "^version: .*$", replace = "version: {{ version }}", exactly = 1 },
+  { file = "CITATION.cff", search = "^date-released: .*$", replace = "date-released: {{ date }}", exactly = 1 },
+]
+```
+
+Example: update the version of the JavaScript package `web`.
+The `package-lock.json` file contains it two times, next to the versions of the dependencies:
+
+```toml
+[[package]]
+name = "my_package"
+
+[[package.replacements]]
+file = "web/package.json"
+search = '"version": "[^"]+"'
+replace = '"version": "{{ version }}"'
+exactly = 1
+
+[[package.replacements]]
+file = "web/package-lock.json"
+search = '("name": "web",\s+"version": )"[^"]+"'
+replace = '${1}"{{ version }}"'
+exactly = 2
+```
+
+The `release-plz update` and `release-plz release-pr` commands apply the replacements of each
+package that they release. The replacements of one package run in the order of the configuration.
+
+Release-plz can apply the replacements again while the package is not published.
+Do not put the old version in `search`. Match any version instead.
+If you or a merged release PR already changed the version, and the changelog contains it, release-plz
+skips the replacements that use `date`. Without a changelog, `date` is always the date of the run.
+
+Release-plz checks the replacements before it edits any file.
+If a file doesn't exist or the number of matches is wrong, it stops with an error and edits no file.
+A replacement in a `Cargo.toml` or changelog file is checked again after release-plz updates that file.
+If this second check fails, the manifests and the changelogs are already updated.
+The `release-plz release-pr` command doesn't see the untracked files that git ignores.
 
 #### The `semver_check` field (`package` section)
 

@@ -1,6 +1,7 @@
 mod changelog_update;
 mod package_dependencies;
 mod packages_update;
+mod replacement;
 mod update_config;
 pub mod update_request;
 pub mod updater;
@@ -21,6 +22,7 @@ use update_request::UpdateRequest;
 use tracing::{debug, instrument};
 
 pub use packages_update::*;
+pub use replacement::Replacement;
 pub use update_config::*;
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -42,6 +44,8 @@ pub async fn update(input: &UpdateRequest) -> anyhow::Result<(PackagesUpdate, Te
     let (packages_to_update, repository) = crate::next_versions(input)
         .await
         .context("failed to determine next versions")?;
+    // Check the replacements before editing any file.
+    let replacements = replacement::ReplacementPlan::new(input, &packages_to_update)?;
     let local_manifest_path = input.local_manifest();
     // Version analysis runs in an isolated copy, so the request's metadata is
     // still current. Relocate manifest paths when release-pr updates a copy.
@@ -50,6 +54,7 @@ pub async fn update(input: &UpdateRequest) -> anyhow::Result<(PackagesUpdate, Te
     let all_packages_ref: Vec<&Package> = all_packages.iter().collect();
     update_manifests(&packages_to_update, local_manifest_path, &all_packages_ref)?;
     update_changelogs(input, &packages_to_update)?;
+    replacements.apply()?;
     if !packages_to_update.updates().is_empty() {
         let local_manifest_dir = input.local_manifest_dir()?;
         update_cargo_lock(local_manifest_dir, input.should_update_dependencies())?;

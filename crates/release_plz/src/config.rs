@@ -68,6 +68,11 @@ impl Config {
                     .common
                     .validate()
                     .with_context(|| format!("Wrong configuration of package {}", p.name))?;
+                for replacement in config.replacements.iter().flatten() {
+                    replacement
+                        .validate()
+                        .with_context(|| format!("Wrong configuration of package {}", p.name))?;
+                }
                 Ok((p.name.as_str(), config))
             })
             .collect()
@@ -314,6 +319,73 @@ pub struct PackageSpecificConfig {
     /// # Version group
     /// The name of a group of packages that needs to have the same version.
     version_group: Option<String>,
+    /// # Replacements
+    /// Search and replace in files when the version of the package changes.
+    /// Use it to update the version in files that release-plz doesn't know,
+    /// for example `package.json`.
+    /// Replacements are applied by `release-plz update` and `release-plz release-pr`.
+    replacements: Option<Vec<Replacement>>,
+}
+
+/// Search and replace in a file when the version of the package changes.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    /// # File
+    /// Path of the file to edit.
+    /// It is relative to the directory of the workspace `Cargo.toml`.
+    /// Use `/` as separator. The path can contain `..`,
+    /// but the file must be inside the git repository.
+    pub file: String,
+    /// # Search
+    /// Regex that matches the text to replace.
+    /// `^` and `$` match at the start and at the end of each line.
+    pub search: String,
+    /// # Replace
+    /// Tera template of the new text.
+    /// The variables are `package`, `version`, `previous_version` and `date`.
+    /// Capture groups of `search` can be used with the `${1}` syntax.
+    pub replace: String,
+    /// # Exactly
+    /// Exact number of matches of `search` in the file.
+    /// If the file has a different number of matches, release-plz fails.
+    /// Not compatible with `min` and `max`.
+    pub exactly: Option<usize>,
+    /// # Min
+    /// Minimum number of matches of `search` in the file. Default: `1`.
+    pub min: Option<usize>,
+    /// # Max
+    /// Maximum number of matches of `search` in the file. Default: no maximum.
+    pub max: Option<usize>,
+}
+
+impl Replacement {
+    /// Check that the configuration is valid.
+    fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.exactly.is_none() || (self.min.is_none() && self.max.is_none()),
+            "invalid replacement in file `{}` with pattern `{}`: `exactly` can't be used together with `min` or `max`",
+            self.file,
+            self.search
+        );
+        release_plz_core::Replacement::from(self.clone()).validate()
+    }
+}
+
+impl From<Replacement> for release_plz_core::Replacement {
+    fn from(value: Replacement) -> Self {
+        let (min, max) = match value.exactly {
+            Some(exactly) => (exactly, Some(exactly)),
+            None => (value.min.unwrap_or(1), value.max),
+        };
+        Self {
+            file: value.file.into(),
+            search: value.search,
+            replace: value.replace,
+            min,
+            max,
+        }
+    }
 }
 
 impl PackageSpecificConfig {
@@ -323,6 +395,7 @@ impl PackageSpecificConfig {
             common: self.common.merge(default),
             changelog_include: self.changelog_include,
             version_group: self.version_group,
+            replacements: self.replacements,
         }
     }
 }
@@ -518,6 +591,12 @@ impl From<PackageSpecificConfig> for release_plz_core::PackageUpdateConfig {
             generic: config.common.into(),
             changelog_include: config.changelog_include.unwrap_or_default(),
             version_group: config.version_group,
+            replacements: config
+                .replacements
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }
@@ -711,6 +790,7 @@ mod tests {
                 },
                 changelog_include: None,
                 version_group: None,
+                replacements: None,
             },
         }
     }
@@ -832,6 +912,7 @@ mod tests {
                     },
                     changelog_include: Some(vec!["pkg1".to_string()]),
                     version_group: None,
+                    replacements: None,
                 },
             }]
             .into(),
@@ -1001,5 +1082,57 @@ unknown = false"#;
 
         let serialized = toml::to_string(&config).unwrap();
         assert!(serialized.contains(r#"custom_minor_increment_regex = "minor|enhancement""#));
+    }
+
+    fn update_request() -> UpdateRequest {
+        UpdateRequest::new(fake_package::metadata::fake_metadata()).unwrap()
+    }
+
+    #[test]
+    fn replacements_are_passed_to_the_update_request() {
+        let config: Config = toml::from_str(
+            r#"
+            [[package]]
+            name = "pkg"
+
+            [[package.replacements]]
+            file = "web/package.json"
+            search = '"version": "[^"]+"'
+            replace = '"version": "{{ version }}"'
+            "#,
+        )
+        .unwrap();
+        let request = config.fill_update_config(false, update_request()).unwrap();
+        // The default minimum is 1 and there is no default maximum.
+        assert_eq!(
+            request.get_package_config("pkg").replacements,
+            vec![release_plz_core::Replacement {
+                file: "web/package.json".into(),
+                search: r#""version": "[^"]+""#.to_string(),
+                replace: r#""version": "{{ version }}""#.to_string(),
+                min: 1,
+                max: None,
+            }]
+        );
+        let other = request.get_package_config("other");
+        assert_eq!(other.replacements, vec![]);
+    }
+
+    #[test]
+    fn exactly_conflicts_with_min() {
+        let config: Config = toml::from_str(
+            r#"
+            [[package]]
+            name = "pkg"
+            replacements = [{ file = "a.txt", search = "a", replace = "b", exactly = 1, min = 1 }]
+            "#,
+        )
+        .unwrap();
+        let error = config
+            .fill_update_config(false, update_request())
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("Wrong configuration of package pkg"));
+        assert!(error.contains("`exactly` can't be used together with `min` or `max`"));
     }
 }

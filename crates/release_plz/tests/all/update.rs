@@ -1,4 +1,4 @@
-use cargo_metadata::camino::Utf8Path;
+use cargo_metadata::camino::{Utf8Path, Utf8PathBuf};
 use git_cmd::Repo;
 use release_plz_core::fs_utils::Utf8TempDir;
 
@@ -713,6 +713,395 @@ async fn update_relocated_workspace_preserves_original_manifests() {
         repo.directory(),
         &[("support", "1.0.0"), ("consumer", "1.0.0")],
     );
+}
+
+const REPLACEMENTS_CONFIG: &str = r#"
+[workspace]
+semver_check = false
+
+[[package]]
+name = "one"
+
+[[package.replacements]]
+file = "web/package.json"
+search = '"version": "[^"]+"'
+replace = '"version": "{{ version }}"'
+exactly = 1
+
+[[package.replacements]]
+file = "web/package-lock.json"
+search = '("name": "web",\s+"version": )"[^"]+"'
+replace = '${1}"{{ version }}"'
+exactly = 2
+"#;
+
+const PACKAGE_JSON: &str = "{\n  \"name\": \"web\",\n  \"version\": \"1.0.0\"\n}\n";
+const PACKAGE_LOCK_JSON: &str = r#"{
+  "name": "web",
+  "version": "1.0.0",
+  "packages": {
+    "": {
+      "name": "web",
+      "version": "1.0.0"
+    },
+    "node_modules/other": {
+      "version": "3.2.1"
+    }
+  }
+}
+"#;
+
+/// A released workspace with a `web` directory next to its packages.
+fn workspace_with_web_files() -> (Utf8TempDir, Repo) {
+    let (temp_dir, repo) =
+        released_workspace(&[("one", "version = \"1.0.0\"\n")], "", REPLACEMENTS_CONFIG);
+    let web = repo.directory().join("web");
+    fs_err::create_dir(&web).unwrap();
+    fs_err::write(web.join("package.json"), PACKAGE_JSON).unwrap();
+    fs_err::write(web.join("package-lock.json"), PACKAGE_LOCK_JSON).unwrap();
+    repo.add_all_and_commit("chore: add web files").unwrap();
+    (temp_dir, repo)
+}
+
+/// A `[[package.replacements]]` table with `exactly = 1`.
+fn replacement_toml(file: &str, search: &str, replace: &str) -> String {
+    format!(
+        "[[package.replacements]]\nfile = {file:?}\nsearch = {search:?}\nreplace = {replace:?}\nexactly = 1\n"
+    )
+}
+
+/// A configuration with the `[[package]]` section `name` and the `replacements` of it.
+fn package_config(name: &str, replacements: &str) -> String {
+    format!("[[package]]\nname = {name:?}\n{replacements}")
+}
+
+const WORKSPACE_CONFIG: &str = "[workspace]\nsemver_check = false\n";
+
+/// The text printed to stderr by a failed command.
+fn stderr_of_failure(cmd: &mut assert_cmd::Command) -> String {
+    let assert = cmd.assert().failure();
+    String::from_utf8(assert.get_output().stderr.clone()).unwrap()
+}
+
+#[test]
+fn update_applies_replacements_of_the_updated_package() {
+    let (temp_dir, repo) = workspace_with_web_files();
+    change_package(&repo, "one", "feat: update one");
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_locked_versions(repo.directory(), &[("one", "1.1.0")]);
+    let web = repo.directory().join("web");
+    assert_eq!(
+        fs_err::read_to_string(web.join("package.json")).unwrap(),
+        PACKAGE_JSON.replace("1.0.0", "1.1.0")
+    );
+    assert_eq!(
+        fs_err::read_to_string(web.join("package-lock.json")).unwrap(),
+        PACKAGE_LOCK_JSON.replace("1.0.0", "1.1.0")
+    );
+}
+
+#[test]
+fn update_does_not_edit_anything_if_a_replacement_has_the_wrong_number_of_matches() {
+    let (temp_dir, repo) = workspace_with_web_files();
+    let lock = repo.directory().join("web/package-lock.json");
+    fs_err::write(&lock, PACKAGE_JSON).unwrap();
+    repo.add_all_and_commit("chore: edit lock file").unwrap();
+    change_package(&repo, "one", "feat: update one");
+
+    let stderr = stderr_of_failure(&mut workspace_update_command(&temp_dir, &repo));
+
+    assert!(stderr.contains("package `one`"), "{stderr}");
+    assert!(stderr.contains("web/package-lock.json"), "{stderr}");
+    assert!(stderr.contains("matched 1 time(s)"), "{stderr}");
+    assert!(stderr.contains("exactly 2"), "{stderr}");
+    // The replacements run before release-plz edits any file.
+    repo.is_clean().unwrap();
+    assert!(!repo.directory().join("one/CHANGELOG.md").exists());
+}
+
+#[test]
+fn update_does_not_edit_anything_if_the_file_of_a_replacement_is_missing() {
+    let (temp_dir, repo) = workspace_with_web_files();
+    fs_err::remove_file(repo.directory().join("web/package.json")).unwrap();
+    repo.add_all_and_commit("chore: remove package.json")
+        .unwrap();
+    change_package(&repo, "one", "feat: update one");
+
+    let stderr = stderr_of_failure(&mut workspace_update_command(&temp_dir, &repo));
+
+    assert!(
+        stderr.contains("can't find file `web/package.json`"),
+        "{stderr}"
+    );
+    repo.is_clean().unwrap();
+}
+
+/// Check that release-plz refuses the replacement of `file` in `released_workspace`,
+/// whose repository contains `outside.txt` next to the `project` directory.
+fn assert_replacement_outside_repository_is_refused(file: &str, prepare: impl FnOnce(&Repo)) {
+    let config = format!(
+        "{WORKSPACE_CONFIG}{}",
+        package_config("one", &replacement_toml(file, "1.0.0", "{{ version }}"))
+    );
+    let (temp_dir, repo) = released_workspace(&[("one", "version = \"1.0.0\"\n")], "", &config);
+    // `project` is the root of the repository.
+    let outside = temp_dir.path().join("outside.txt");
+    fs_err::write(&outside, "1.0.0\n").unwrap();
+    prepare(&repo);
+    change_package(&repo, "one", "feat: update one");
+
+    let stderr = stderr_of_failure(&mut workspace_update_command(&temp_dir, &repo));
+
+    assert!(stderr.contains("outside of the git repository"), "{stderr}");
+    assert_eq!(fs_err::read_to_string(outside).unwrap(), "1.0.0\n");
+    repo.is_clean().unwrap();
+}
+
+#[test]
+fn update_refuses_a_replacement_in_a_file_outside_the_repository() {
+    assert_replacement_outside_repository_is_refused("../outside.txt", |_| {});
+}
+
+#[cfg(unix)]
+#[test]
+fn update_refuses_a_replacement_in_a_symbolic_link_to_a_file_outside_the_repository() {
+    assert_replacement_outside_repository_is_refused("link.txt", |repo| {
+        std::os::unix::fs::symlink("../outside.txt", repo.directory().join("link.txt")).unwrap();
+        repo.add_all_and_commit("chore: add link").unwrap();
+    });
+}
+
+#[test]
+fn update_renders_the_released_version_as_previous_version_after_a_manual_bump() {
+    let config = format!(
+        "{WORKSPACE_CONFIG}{}",
+        package_config(
+            "one",
+            &replacement_toml(
+                "web/notes.txt",
+                "^release: .*$",
+                "release: {{ package }} {{ previous_version }} -> {{ version }}",
+            ),
+        )
+    );
+    let (temp_dir, repo) = released_workspace(&[("one", "version = \"1.0.0\"\n")], "", &config);
+    let web = repo.directory().join("web");
+    fs_err::create_dir(&web).unwrap();
+    fs_err::write(web.join("notes.txt"), "first\nrelease: none\nlast\n").unwrap();
+    // The version in the manifest is bumped before release-plz runs.
+    // The published version is still 1.0.0.
+    let manifest_path = repo.directory().join("one/Cargo.toml");
+    let manifest = fs_err::read_to_string(&manifest_path).unwrap();
+    fs_err::write(manifest_path, manifest.replace("1.0.0", "1.1.0")).unwrap();
+    generate_lockfile(repo.directory());
+    repo.add_all_and_commit("chore: bump one").unwrap();
+    change_package(&repo, "one", "feat: update one");
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_locked_versions(repo.directory(), &[("one", "1.1.0")]);
+    assert_eq!(
+        fs_err::read_to_string(web.join("notes.txt")).unwrap(),
+        "first\nrelease: one 1.0.0 -> 1.1.0\nlast\n"
+    );
+}
+
+#[test]
+fn update_replaces_the_version_and_the_date_of_a_citation_file() {
+    let config = format!(
+        "{WORKSPACE_CONFIG}{}",
+        package_config(
+            "one",
+            &[
+                replacement_toml("CITATION.cff", "^version: .*$", "version: {{ version }}"),
+                replacement_toml(
+                    "CITATION.cff",
+                    "^date-released: .*$",
+                    "date-released: {{ date }}",
+                ),
+            ]
+            .concat(),
+        )
+    );
+    let (temp_dir, repo) = released_workspace(&[("one", "version = \"1.0.0\"\n")], "", &config);
+    let citation = repo.directory().join("CITATION.cff");
+    fs_err::write(
+        &citation,
+        "cff-version: 1.2.0\nversion: 1.0.0\ndate-released: 2015-05-15\n",
+    )
+    .unwrap();
+    repo.add_all_and_commit("chore: add citation file").unwrap();
+    change_package(&repo, "one", "feat: update one");
+
+    // The second run is after the merge of the release PR and before the publication.
+    // It keeps the date, like the changelog.
+    for date in ["2026-01-02", "2026-01-03"] {
+        workspace_update_command(&temp_dir, &repo)
+            .args(["--release-date", date])
+            .assert()
+            .success();
+        assert_eq!(
+            fs_err::read_to_string(&citation).unwrap(),
+            "cff-version: 1.2.0\nversion: 1.1.0\ndate-released: 2026-01-02\n"
+        );
+        if date == "2026-01-02" {
+            repo.add_all_and_commit("chore: release").unwrap();
+        }
+    }
+    repo.is_clean().unwrap();
+}
+
+#[test]
+fn update_applies_replacements_of_different_packages_to_the_same_file() {
+    let config = format!(
+        "{WORKSPACE_CONFIG}{}{}",
+        package_config(
+            "one",
+            &replacement_toml("versions.txt", "^one = .*$", "one = {{ version }}")
+        ),
+        package_config(
+            "two",
+            &replacement_toml("versions.txt", "^two = .*$", "two = {{ version }}")
+        ),
+    );
+    let (temp_dir, repo) = released_workspace(
+        &[
+            ("one", "version = \"1.0.0\"\n"),
+            ("two", "version = \"1.0.0\"\n"),
+        ],
+        "",
+        &config,
+    );
+    fs_err::write(
+        repo.directory().join("versions.txt"),
+        "one = 1.0.0\ntwo = 1.0.0\n",
+    )
+    .unwrap();
+    repo.add_all_and_commit("chore: add versions").unwrap();
+    change_package(&repo, "one", "fix: update one");
+    change_package(&repo, "two", "feat: update two");
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_eq!(
+        fs_err::read_to_string(repo.directory().join("versions.txt")).unwrap(),
+        "one = 1.0.1\ntwo = 1.1.0\n"
+    );
+}
+
+#[test]
+fn update_applies_replacements_of_a_package_that_inherits_the_workspace_version() {
+    let text = "{{ package }} {{ previous_version }} -> {{ version }}";
+    let config = format!(
+        "{WORKSPACE_CONFIG}{}{}release = false\n{}",
+        package_config("one", &replacement_toml("one.txt", "^old$", text)),
+        "[[package]]\nname = \"two\"\n",
+        replacement_toml("two.txt", "^old$", text),
+    );
+    let (temp_dir, repo) = released_workspace(
+        &[
+            ("one", "version.workspace = true\n"),
+            ("two", "version.workspace = true\n"),
+        ],
+        "\n[workspace.package]\nversion = \"1.0.0\"\n",
+        &config,
+    );
+    for file in ["one.txt", "two.txt"] {
+        fs_err::write(repo.directory().join(file), "old\n").unwrap();
+    }
+    repo.add_all_and_commit("chore: add text files").unwrap();
+    change_package(&repo, "one", "fix: update one");
+
+    run_workspace_update(&temp_dir, &repo, None);
+
+    assert_locked_versions(repo.directory(), &[("one", "1.0.1"), ("two", "1.0.1")]);
+    assert_eq!(
+        fs_err::read_to_string(repo.directory().join("one.txt")).unwrap(),
+        "one 1.0.0 -> 1.0.1\n"
+    );
+    // Release-plz doesn't release `two`, even if it inherits the new workspace version.
+    assert_eq!(
+        fs_err::read_to_string(repo.directory().join("two.txt")).unwrap(),
+        "old\n"
+    );
+}
+
+/// A repository with the Cargo workspace in the `rust` directory and a `web` directory
+/// next to it. Return the directory of the workspace.
+fn nested_workspace_with_web_files() -> (Utf8TempDir, Repo, Utf8PathBuf) {
+    let config = format!(
+        "{WORKSPACE_CONFIG}{}",
+        package_config(
+            "one",
+            &replacement_toml("../web/package.json", "1.0.0", "{{ version }}")
+        )
+    );
+    let (temp_dir, repo) =
+        released_workspace_in("rust", &[("one", "version = \"1.0.0\"\n")], "", &config);
+    let web = repo.directory().join("web");
+    fs_err::create_dir(&web).unwrap();
+    fs_err::write(web.join("package.json"), PACKAGE_JSON).unwrap();
+    repo.add_all_and_commit("chore: add web files").unwrap();
+    let workspace_dir = repo.directory().join("rust");
+    fs_err::write(
+        workspace_dir.join("one/src/lib.rs"),
+        "// feat: update one\n",
+    )
+    .unwrap();
+    repo.add_all_and_commit("feat: update one").unwrap();
+    (temp_dir, repo, workspace_dir)
+}
+
+#[tokio::test]
+async fn update_relocated_workspace_applies_replacements_to_the_copy_only() {
+    let (temp_dir, repo, workspace_dir) = nested_workspace_with_web_files();
+    // The version is already bumped and the request has no changelog configuration.
+    // The changelog doesn't contain the version yet, so `date` is replaced.
+    let manifest_path = workspace_dir.join("one/Cargo.toml");
+    let manifest = fs_err::read_to_string(&manifest_path).unwrap();
+    fs_err::write(manifest_path, manifest.replace("1.0.0", "1.1.0")).unwrap();
+    generate_lockfile(&workspace_dir);
+    repo.add_all_and_commit("chore: bump one").unwrap();
+    let metadata = locked_metadata(&workspace_dir);
+    let copied = release_plz_core::copy_to_temp_dir(repo.directory()).unwrap();
+    let copied_project = copied.path().join("project");
+    let update_config = release_plz_core::UpdateConfig::default().with_semver_check(false);
+    let replacement = release_plz_core::Replacement {
+        file: "../web/package.json".into(),
+        search: "1.0.0".to_string(),
+        replace: "{{ version }} {{ date }}".to_string(),
+        min: 1,
+        max: Some(1),
+    };
+    let request = release_plz_core::update_request::UpdateRequest::new(metadata)
+        .unwrap()
+        .set_local_manifest(copied_project.join("rust/Cargo.toml"))
+        .unwrap()
+        .with_registry_manifest_path(&temp_dir.path().join("registry/Cargo.toml"))
+        .unwrap()
+        .with_changelog_req(release_plz_core::ChangelogRequest {
+            release_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 2),
+            changelog_config: None,
+        })
+        .with_default_package_config(update_config.clone())
+        .with_package_config(
+            "one",
+            release_plz_core::PackageUpdateConfig {
+                generic: update_config,
+                replacements: vec![replacement],
+                ..Default::default()
+            },
+        );
+
+    release_plz_core::update(&request).await.unwrap();
+
+    assert_eq!(
+        fs_err::read_to_string(copied_project.join("web/package.json")).unwrap(),
+        PACKAGE_JSON.replace("1.0.0", "1.1.0 2026-01-02")
+    );
+    repo.is_clean().unwrap();
 }
 
 #[test]
@@ -1667,10 +2056,27 @@ fn released_workspace(
     workspace_package_toml: &str,
     release_plz_toml: &str,
 ) -> (Utf8TempDir, Repo) {
-    let (temp_dir, repo) = init_workspace(packages, workspace_package_toml, release_plz_toml);
+    released_workspace_in("", packages, workspace_package_toml, release_plz_toml)
+}
+
+/// Like [`released_workspace`], but the Cargo workspace is in the `workspace_subdirectory`
+/// of the repository. The published workspace is still at the root of its directory.
+fn released_workspace_in(
+    workspace_subdirectory: &str,
+    packages: &[(&str, &str)],
+    workspace_package_toml: &str,
+    release_plz_toml: &str,
+) -> (Utf8TempDir, Repo) {
+    let (temp_dir, repo) = init_workspace_in(
+        workspace_subdirectory,
+        packages,
+        workspace_package_toml,
+        release_plz_toml,
+    );
     repo.git(&["remote", "add", "origin", "https://github.com/test/project"])
         .unwrap();
-    for package in locked_metadata(repo.directory()).workspace_packages() {
+    let workspace_dir = repo.directory().join(workspace_subdirectory);
+    for package in locked_metadata(&workspace_dir).workspace_packages() {
         repo.tag_lightweight(&format!("{}-v{}", package.name, package.version))
             .unwrap();
     }
@@ -1699,12 +2105,24 @@ fn init_workspace(
     workspace_package_toml: &str,
     release_plz_toml: &str,
 ) -> (Utf8TempDir, Repo) {
+    init_workspace_in("", packages, workspace_package_toml, release_plz_toml)
+}
+
+/// Like [`init_workspace`], but the Cargo workspace of `project` is in the
+/// `workspace_subdirectory` of the repository.
+fn init_workspace_in(
+    workspace_subdirectory: &str,
+    packages: &[(&str, &str)],
+    workspace_package_toml: &str,
+    release_plz_toml: &str,
+) -> (Utf8TempDir, Repo) {
     let temp_dir = Utf8TempDir::new().unwrap();
     let project_dir = temp_dir.path().join("project");
+    let workspace_dir = project_dir.join(workspace_subdirectory);
     let registry_dir = temp_dir.path().join("registry");
     let members: Vec<_> = packages.iter().map(|(name, _)| name).collect();
-    for dir in [&project_dir, &registry_dir] {
-        fs_err::create_dir(dir).unwrap();
+    for dir in [&workspace_dir, &registry_dir] {
+        fs_err::create_dir_all(dir).unwrap();
         fs_err::write(
             dir.join("Cargo.toml"),
             format!(
@@ -1724,7 +2142,7 @@ fn init_workspace(
         }
         generate_lockfile(dir);
     }
-    fs_err::write(project_dir.join("release-plz.toml"), release_plz_toml).unwrap();
+    fs_err::write(workspace_dir.join("release-plz.toml"), release_plz_toml).unwrap();
     let repo = Repo::init(&project_dir);
     (temp_dir, repo)
 }
