@@ -606,7 +606,7 @@ impl Updater<'_> {
         );
         let changelog_path = self.req.changelog_path(p);
         let old_changelog = old_changelogs.get_or_read(&changelog_path);
-        let update_result = self.update_result(
+        let mut update_result = self.update_result(
             diff.all_commits().cloned().collect(),
             version,
             p,
@@ -615,6 +615,15 @@ impl Updater<'_> {
             old_changelog,
         )?;
         if let Some(changelog) = &update_result.changelog {
+            // Library callers can use the built-in template without supplying
+            // a git-cliff config. Only take its latest notes if this file changed.
+            if self.req.workspace_changelog_path().is_some()
+                && self.req.changelog_req().changelog_config.is_none()
+                && old_changelog.current() != Some(changelog.as_str())
+            {
+                update_result.new_changelog_entry =
+                    changelog_parser::last_changes_from_str(changelog)?;
+            }
             old_changelog.update(changelog.clone());
         }
         Ok((p.clone(), update_result))

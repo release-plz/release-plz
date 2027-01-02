@@ -51,6 +51,8 @@ pub struct UpdateRequest {
     /// Kind of git forge hosting the repository.
     forge_type: ForgeType,
     max_analyze_commits: Option<u32>,
+    /// Additional summary of new package entries, relative to the workspace root.
+    workspace_changelog_path: Option<Utf8PathBuf>,
 }
 
 impl UpdateRequest {
@@ -72,6 +74,7 @@ impl UpdateRequest {
             git: None,
             forge_type: ForgeType::Github,
             max_analyze_commits: None,
+            workspace_changelog_path: None,
         })
     }
 
@@ -268,6 +271,16 @@ impl UpdateRequest {
     #[must_use]
     pub fn release_commits(&self) -> Option<&Regex> {
         self.release_commits.as_ref()
+    }
+
+    pub(super) fn workspace_changelog_path(&self) -> Option<&Utf8Path> {
+        self.workspace_changelog_path.as_deref()
+    }
+
+    /// Write a summary in addition to the configured package changelogs.
+    pub fn with_workspace_changelog(mut self, path: Utf8PathBuf) -> Self {
+        self.workspace_changelog_path = Some(path);
+        self
     }
 
     /// Determine if `git_only` mode should be used for a specific package.
