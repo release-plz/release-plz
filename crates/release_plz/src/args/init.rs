@@ -12,6 +12,10 @@ pub struct Init {
     /// If set, don't check if the toml files contain `description` and `license` fields, which are mandatory for crates.io.
     #[arg(long)]
     pub no_toml_check: bool,
+    /// Generate a workflow that uses OIDC to authenticate as a private GitHub App
+    /// owned by the repository's organization.
+    #[arg(long)]
+    pub github_app_oidc: bool,
 }
 
 impl ManifestCommand for Init {

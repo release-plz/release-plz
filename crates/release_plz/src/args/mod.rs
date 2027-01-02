@@ -96,8 +96,8 @@ pub enum Command {
     GenerateSchema,
     /// Initialize release-plz for the current GitHub repository.
     ///
-    /// Stores the necessary tokens in the GitHub repository secrets and generates the
-    /// release-plz.yml GitHub Actions workflow file.
+    /// Generates the release-plz.yml GitHub Actions workflow and stores any tokens
+    /// you choose to provide as repository secrets.
     Init(Init),
     /// Edit the version of a package in Cargo.toml and changelog.
     ///

@@ -24,6 +24,12 @@ pub fn repo_owner() -> anyhow::Result<String> {
         .context("error while retrieving repository owner")
 }
 
+pub fn is_in_organization() -> anyhow::Result<bool> {
+    gh_repo_view(&["isInOrganization", "-q", ".isInOrganization"])?
+        .parse()
+        .context("error checking whether the repository belongs to an organization")
+}
+
 /// Store secret reading it from stdin.
 pub fn store_secret(token_name: &str) -> anyhow::Result<()> {
     let output = gh()
