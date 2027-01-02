@@ -202,7 +202,24 @@ This field only affects the `release-plz update` and `release-plz release-pr` co
 #### The `changelog_config` field
 
 Path to the [git-cliff] configuration file.
-If unspecified, release-plz uses the [keep a changelog](https://keepachangelog.com/en/1.1.0/) format.
+The `--changelog-config` option overrides `GIT_CLIFF_CONFIG`, which overrides
+`workspace.changelog_config`. An explicit path must exist and can't be combined with
+settings in the [`[changelog]`](#the-changelog-section) section.
+
+Without an explicit path, `release-plz update` and `release-plz release-pr` use the first
+available configuration in this order.
+
+1. Settings in the `[changelog]` section of the release-plz configuration.
+2. `cliff.toml` in the Git repository root, even when running from a subdirectory.
+3. The [git-cliff] user configuration file.
+4. The default [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
+
+An empty `[changelog]` section doesn't override a file.
+With `--no-changelog`, release-plz skips loading the changelog configuration.
+You can't combine `--no-changelog` with `--changelog-config` or `GIT_CLIFF_CONFIG`.
+
+Review the repository's `cliff.toml` before running release-plz with CI credentials.
+It can run [external commands](#using-external-commands) during changelog generation.
 
 :::warning
 This field is deprecated.

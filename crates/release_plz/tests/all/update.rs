@@ -338,6 +338,110 @@ fn update_ignores_inherited_dev_dependency_requirement_changes() {
 }
 
 #[test]
+fn cliff_config_precedence_from_a_workspace_member() {
+    let workspace_config = "changelog_config = 'custom.toml'";
+    let env = Some(("GIT_CLIFF_CONFIG", "env.toml"));
+    let cli = ["--changelog-config", "cliff.toml"];
+    let inline = "[changelog]\nbody = 'from inline'";
+    for (has_root_config, settings, vars, args, expected) in [
+        (true, "", None, &[][..], "from repo"),
+        // git-cliff uses XDG_CONFIG_HOME on Unix.
+        #[cfg(unix)]
+        (false, "", None, &[], "from user"),
+        (true, inline, None, &[], "from inline"),
+        (true, workspace_config, None, &[], "from workspace"),
+        (true, workspace_config, env, &[], "from env"),
+        (true, workspace_config, env, &cli, "from member"),
+    ] {
+        let config = format!("[workspace]\nsemver_check = false\n{settings}");
+        let (temp_dir, repo) = released_workspace(&[("one", "version = \"1.0.0\"\n")], "", &config);
+        let member = repo.directory().join("one");
+        let user_dir = temp_dir.path().join("git-cliff");
+        fs_err::create_dir(&user_dir).unwrap();
+        let write_config = |path, source| {
+            fs_err::write(path, format!("[changelog]\nbody = 'from {source}'")).unwrap();
+        };
+        write_config(user_dir.join("cliff.toml"), "user");
+        if has_root_config {
+            write_config(repo.directory().join("cliff.toml"), "repo");
+        }
+        write_config(member.join("cliff.toml"), "member");
+        write_config(member.join("custom.toml"), "workspace");
+        write_config(member.join("env.toml"), "env");
+        change_package(&repo, "one", "fix: update one");
+
+        let output = workspace_update_command(&temp_dir, &repo)
+            .current_dir(&member)
+            .env_remove("GIT_CLIFF_CONFIG")
+            .envs(vars)
+            .env("RELEASE_PLZ_LOG", "info")
+            .env("XDG_CONFIG_HOME", temp_dir.path())
+            .args(["--config", "../release-plz.toml"])
+            .args(args)
+            .assert()
+            .success();
+
+        let changelog = fs_err::read_to_string(member.join("CHANGELOG.md")).unwrap();
+        assert!(changelog.contains(expected), "{expected}: {changelog}");
+        if expected == "from repo" {
+            let root = repo.git(&["rev-parse", "--show-toplevel"]).unwrap();
+            let path = Utf8Path::new(&root).join("cliff.toml");
+            let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+            assert!(
+                stderr.contains(&format!("using the git-cliff configuration in {path}")),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cliff_config_discovery_preserves_explicit_path_errors() {
+    for (settings, expected) in [
+        (
+            "changelog_config = 'missing.toml'",
+            "cannot read \"missing.toml\"",
+        ),
+        (
+            "changelog_config = 'cliff.toml'\n[changelog]\nbody = 'inline'",
+            "cannot combine `[changelog]` settings with an explicit `changelog_config` path",
+        ),
+    ] {
+        let config = format!("[workspace]\nsemver_check = false\n{settings}");
+        let (temp_dir, repo) = released_workspace(&[("one", "version = \"1.0.0\"\n")], "", &config);
+        fs_err::write(repo.directory().join("cliff.toml"), "[changelog]").unwrap();
+        change_package(&repo, "one", "fix: update one");
+
+        let error = workspace_update_command(&temp_dir, &repo)
+            .env_remove("GIT_CLIFF_CONFIG")
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&error.get_output().stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
+fn no_changelog_skips_invalid_cliff_config() {
+    let (temp_dir, repo) = released_workspace(
+        &[("one", "version = \"1.0.0\"\n")],
+        "",
+        "[workspace]\nsemver_check = false\n",
+    );
+    fs_err::write(repo.directory().join("cliff.toml"), "[invalid").unwrap();
+    change_package(&repo, "one", "fix: update one");
+
+    workspace_update_command(&temp_dir, &repo)
+        .env_remove("GIT_CLIFF_CONFIG")
+        .arg("--no-changelog")
+        .assert()
+        .success();
+
+    assert_locked_versions(repo.directory(), &[("one", "1.0.1")]);
+    assert!(!repo.directory().join("one/CHANGELOG.md").exists());
+}
+
+#[test]
 fn update_changelog_includes_distinct_author_and_committer() {
     for (body, expected) in [
         (
