@@ -103,11 +103,13 @@ impl GiteaContext {
 
     async fn merge_pr(&self, pr_number: u64) -> anyhow::Result<()> {
         let pr_url = format!("{}/merge", self.pull_url(pr_number));
-        // set merge strategy
-        let request = self
-            .client
-            .post(pr_url)
-            .json(&serde_json::json!({"Do": "squash"}));
+        let request = self.client.post(pr_url).json(&serde_json::json!({
+            // set merge strategy
+            "do": "squash",
+            // Use only the PR title as commit message.
+            // If omitted, Gitea adds the PR description to the commit message.
+            "merge_message_field": "",
+        }));
         self.send_as_user(request).await?;
         Ok(())
     }
