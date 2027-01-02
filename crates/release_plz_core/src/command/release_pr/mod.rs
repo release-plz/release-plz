@@ -15,7 +15,7 @@ pub(crate) mod git;
 use crate::git::forge::{
     ForgeType, GitClient, GitPr, PrEdit, contributors_from_commits, validate_labels,
 };
-use crate::git::github_graphql;
+use crate::git::{error::GitError, github_graphql};
 use crate::pr::{DEFAULT_BRANCH_PREFIX, Pr};
 use crate::{
     PackagesUpdate, copy_to_temp_dir, new_manifest_dir_path, new_project_root,
@@ -256,7 +256,7 @@ async fn handle_opened_pr(
     Ok(if pr_contributors.is_empty() {
         // There are no contributors, so we can force-push
         // in this PR, because we don't care about the git history.
-        match update_pr(
+        match push_pr_branch(
             git_client,
             opened_pr,
             pr_commits.len(),
@@ -266,7 +266,29 @@ async fn handle_opened_pr(
         )
         .await
         {
-            Ok(()) => ReleasePr::new(opened_pr, new_pr.base_branch.clone()),
+            Ok(()) => {
+                // The branch is up to date. A metadata error must not trigger a replacement.
+                update_pr_metadata(git_client, opened_pr, new_pr)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "cannot update metadata for release pr {}, leaving it open",
+                            opened_pr.number
+                        )
+                    })?;
+                info!("updated pr {}", opened_pr.html_url);
+                ReleasePr::new(opened_pr, new_pr.base_branch.clone())
+            }
+            Err(e @ GitError::Authorization(_)) => {
+                // Keep the existing PR when a write is denied, rather than
+                // risk losing it if creating a replacement is denied too.
+                return Err(e).with_context(|| {
+                    format!(
+                        "cannot update release pr {}; leaving it open because authorization failed",
+                        opened_pr.number
+                    )
+                });
+            }
             Err(e) => {
                 tracing::error!(
                     "cannot update release pr {}: {:?}. I'm closing the old release pr and opening a new one",
@@ -307,24 +329,24 @@ async fn create_pr(git_client: &GitClient, repo: &Repo, pr: &Pr) -> anyhow::Resu
     Ok(ReleasePr::new(&git_pr, pr.base_branch.clone()))
 }
 
-async fn update_pr(
+async fn push_pr_branch(
     git_client: &GitClient,
     opened_pr: &GitPr,
     commits_number: usize,
     repository: &Repo,
     new_pr: &Pr,
     branch_prefix: &str,
-) -> anyhow::Result<()> {
+) -> Result<(), GitError> {
     // sanity check to avoid doing bad things on non-release-plz branches
-    anyhow::ensure!(
-        opened_pr.branch().starts_with(branch_prefix)
-            || opened_pr.branch().starts_with(DEFAULT_BRANCH_PREFIX),
-        "wrong branch name"
-    );
+    if !(opened_pr.branch().starts_with(branch_prefix)
+        || opened_pr.branch().starts_with(DEFAULT_BRANCH_PREFIX))
+    {
+        return Err(anyhow::anyhow!("wrong branch name").into());
+    }
 
     // The commit message comes from the new PR, while the branch comes from the opened one:
     // `opened_pr.title` still contains the version calculated by the previous release-plz run,
-    // which we are about to replace below.
+    // which we replace after the push.
     if git_client.forge == ForgeType::Github {
         // The temporary repository already contains the release changes on the
         // checked-out base commit. Rebuild the PR from there using the API;
@@ -340,6 +362,14 @@ async fn update_pr(
         })?;
         force_push(opened_pr.branch(), &new_pr.title, repository)?;
     }
+    Ok(())
+}
+
+async fn update_pr_metadata(
+    git_client: &GitClient,
+    opened_pr: &GitPr,
+    new_pr: &Pr,
+) -> anyhow::Result<()> {
     let pr_edit = {
         let mut pr_edit = PrEdit::new();
         if opened_pr.title != new_pr.title {
@@ -353,12 +383,16 @@ async fn update_pr(
     if pr_edit.contains_edit() {
         git_client.edit_pr(opened_pr.number, pr_edit).await?;
     }
-    if opened_pr.label_names() != new_pr.labels {
+    let existing_labels = opened_pr.label_names();
+    if new_pr
+        .labels
+        .iter()
+        .any(|label| !existing_labels.contains(&label.as_str()))
+    {
         git_client
             .add_labels(&new_pr.labels, opened_pr.number)
             .await?;
     }
-    info!("updated pr {}", opened_pr.html_url);
     Ok(())
 }
 
@@ -414,7 +448,7 @@ async fn github_force_push(
     branch: &str,
     commit_message: &str,
     repository: &Repo,
-) -> anyhow::Result<()> {
+) -> Result<(), GitError> {
     // Use a randomized suffix to avoid collisions with existing remote branches.
     let suffix = RandomState::new().hash_one(branch);
     let tmp_release_branch = format!("{branch}-tmp-{suffix}");
@@ -422,7 +456,9 @@ async fn github_force_push(
     client
         .create_branch(&tmp_release_branch, &base_sha)
         .await
-        .with_context(|| format!("failed to create branch `{tmp_release_branch}`"))?;
+        .map_err(|error| {
+            error.context(format!("failed to create branch `{tmp_release_branch}`"))
+        })?;
 
     // Push the "Verified" commit in the temporary branch using
     // the GitHub API.
@@ -432,13 +468,13 @@ async fn github_force_push(
     // - If we revert the last commit of the release PR branch, GitHub will close the release PR
     //   because the branch is the same as the default branch. So we can't revert the latest release-plz commit and push the new one.
     // To learn more, see https://github.com/release-plz/release-plz/issues/1487
-    let force_push_result: anyhow::Result<()> = async {
+    let force_push_result: Result<(), GitError> = async {
         let sha =
             github_commit_changes(client, repository, &tmp_release_branch, commit_message).await?;
         client
             .patch_github_ref(&format!("heads/{branch}"), &sha)
             .await
-            .context("failed to force push PR branch")
+            .map_err(|error| error.context("failed to force push PR branch"))
     }
     .await;
     // Delete the temporary branch even if the commit or the force push failed.
@@ -470,7 +506,7 @@ async fn github_create_release_branch(
         .create_branch(release_branch, &sha)
         .await
         .with_context(|| format!("failed to create branch `{release_branch}`"))?;
-    github_commit_changes(client, repository, release_branch, commit_message).await
+    Ok(github_commit_changes(client, repository, release_branch, commit_message).await?)
 }
 
 /// Commit the changes of the repository on `branch` using the GitHub API.
@@ -480,10 +516,14 @@ async fn github_commit_changes(
     repository: &Repo,
     branch: &str,
     commit_message: &str,
-) -> anyhow::Result<String> {
+) -> Result<String, GitError> {
     let sha = github_graphql::commit_changes(client, repository, commit_message, branch)
         .await
-        .with_context(|| format!("failed to create commit via graphql on branch `{branch}`"))?;
+        .map_err(|error| {
+            error.context(format!(
+                "failed to create commit via graphql on branch `{branch}`"
+            ))
+        })?;
     tracing::debug!("committed changes on branch `{branch}` via graphql");
     Ok(sha)
 }
@@ -560,11 +600,11 @@ mod tests {
             .mount(server)
             .await;
         let patch_ref = Mock::given(method("PATCH"))
-            .and(path("/repos/owner/repo/git/refs/heads/release-plz-test"))
-            .and(header("authorization", "Bearer token"))
-            .and(body_json(json!({"sha": "new-release-sha", "force": true})));
+            .and(path("/repos/owner/repo/git/refs/heads/release-plz-test"));
         match patch_status {
             Some(status) => patch_ref
+                .and(header("authorization", "Bearer token"))
+                .and(body_json(json!({"sha": "new-release-sha", "force": true})))
                 .respond_with(ResponseTemplate::new(status))
                 .expect(1),
             None => patch_ref.respond_with(ResponseTemplate::new(500)).expect(0),
@@ -656,6 +696,41 @@ mod tests {
         repo.is_clean().unwrap();
     }
 
+    async fn mock_existing_pr(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/pulls/42/commits"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"sha": "old-release-sha", "author": {"id": 1, "login": "release-plz[bot]"}}
+            ])))
+            .expect(1)
+            .mount(server)
+            .await;
+        // The existing PR must be updated in place, not closed and reopened.
+        Mock::given(method("PATCH"))
+            .and(path("/repos/owner/repo/pulls/42"))
+            .and(body_partial_json(json!({"state": "closed"})))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/owner/repo/pulls"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(server)
+            .await;
+    }
+
+    async fn mock_pr_edit(server: &MockServer, response: ResponseTemplate) {
+        Mock::given(method("PATCH"))
+            .and(path("/repos/owner/repo/pulls/42"))
+            .and(body_json(json!({"title": "chore: release v0.2.0"})))
+            .respond_with(response)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
     async fn github_updates_existing_pr_without_git_remote_access() {
         test_logs::init();
@@ -669,37 +744,21 @@ mod tests {
 
         let server = MockServer::start().await;
         mock_github_push(&server, &base_sha, graphql_commit_created(), Some(200)).await;
-        Mock::given(method("GET"))
-            .and(path("/repos/owner/repo/pulls/42/commits"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"sha": "old-release-sha", "author": {"id": 1, "login": "release-plz[bot]"}}
-            ])))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("PATCH"))
-            .and(path("/repos/owner/repo/pulls/42"))
-            .and(body_partial_json(json!({"title": "chore: release v0.2.0"})))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        // The existing PR must be updated in place, not closed and reopened.
-        Mock::given(method("PATCH"))
-            .and(path("/repos/owner/repo/pulls/42"))
-            .and(body_partial_json(json!({"state": "closed"})))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&server)
-            .await;
+        mock_existing_pr(&server).await;
+        mock_pr_edit(&server, ResponseTemplate::new(200)).await;
+        // Extra labels on the PR should not cause the configured label to be added again.
         Mock::given(method("POST"))
-            .and(path("/repos/owner/repo/pulls"))
-            .respond_with(ResponseTemplate::new(201))
+            .and(path("/repos/owner/repo/issues/42/labels"))
+            .respond_with(ResponseTemplate::new(200))
             .expect(0)
             .mount(&server)
             .await;
-        let opened_pr = opened_pr("release-plz-test");
-        let new_pr = new_pr(&repo);
+        let mut opened_pr = opened_pr("release-plz-test");
+        opened_pr.labels = serde_json::from_value(json!([
+            {"name": "release"}, {"name": "user-label"}
+        ]))
+        .unwrap();
+        let new_pr = new_pr(&repo).with_labels(vec!["release".into()]);
         let updated = handle_opened_pr(
             &github_client(&server),
             &opened_pr,
@@ -726,6 +785,122 @@ mod tests {
         server.verify().await;
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Operation {
+        CreateBranch,
+        GraphqlCommit,
+        ForcePush,
+        EditPr,
+        AddLabels,
+    }
+
+    async fn mock_failed_update(
+        server: &MockServer,
+        base_sha: &str,
+        operation: Operation,
+        status: u16,
+        message: &str,
+    ) {
+        let failure = ResponseTemplate::new(status).set_body_json(json!({"message": message}));
+        match operation {
+            Operation::CreateBranch => {
+                Mock::given(method("POST"))
+                    .and(path("/repos/owner/repo/git/refs"))
+                    .and(body_partial_json(json!({"sha": base_sha})))
+                    .respond_with(failure)
+                    .expect(1)
+                    .mount(server)
+                    .await;
+            }
+            Operation::GraphqlCommit => {
+                mock_github_push(server, base_sha, failure, None).await;
+            }
+            Operation::ForcePush => {
+                mock_github_push(server, base_sha, graphql_commit_created(), Some(status)).await;
+            }
+            Operation::EditPr | Operation::AddLabels => {
+                mock_github_push(server, base_sha, graphql_commit_created(), Some(200)).await;
+                if operation == Operation::EditPr {
+                    mock_pr_edit(server, failure).await;
+                } else {
+                    mock_pr_edit(server, ResponseTemplate::new(200)).await;
+                    Mock::given(method("POST"))
+                        .and(path("/repos/owner/repo/issues/42/labels"))
+                        .and(body_json(json!({"labels": ["release"]})))
+                        .respond_with(failure)
+                        .expect(1)
+                        .mount(server)
+                        .await;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn github_keeps_existing_pr_when_authorization_or_metadata_update_fails() {
+        test_logs::init();
+        for (status, operation) in [
+            (401, Operation::CreateBranch),
+            (403, Operation::CreateBranch),
+            (401, Operation::GraphqlCommit),
+            (403, Operation::GraphqlCommit),
+            (403, Operation::ForcePush),
+            (401, Operation::EditPr),
+            (403, Operation::EditPr),
+            (422, Operation::EditPr),
+            (403, Operation::AddLabels),
+            (422, Operation::AddLabels),
+        ] {
+            let temporary = tempdir().unwrap();
+            let repo = Repo::init(temporary.path());
+            let base_sha = repo.current_commit_hash().unwrap();
+            prepare_release_changes(&repo);
+            let server = MockServer::start().await;
+            let message = if status == 422 {
+                "Validation Failed"
+            } else {
+                "Resource not accessible by integration"
+            };
+            mock_existing_pr(&server).await;
+            mock_failed_update(&server, &base_sha, operation, status, message).await;
+            let mut new_pr = new_pr(&repo);
+            if operation == Operation::AddLabels {
+                new_pr.labels = vec!["release".into()];
+            }
+
+            let error = handle_opened_pr(
+                &github_client(&server),
+                &opened_pr("release-plz-test"),
+                &repo,
+                &new_pr,
+                DEFAULT_BRANCH_PREFIX,
+            )
+            .await
+            .unwrap_err();
+
+            let error = format!("{error:#}");
+            assert!(error.contains(&format!("({status} ")), "{error}");
+            assert!(error.contains("leaving it open"), "{error}");
+            if operation == Operation::GraphqlCommit {
+                assert!(
+                    error.contains("failed to create commit via graphql"),
+                    "{error}"
+                );
+            }
+            if operation != Operation::ForcePush {
+                assert!(error.contains(message), "{error}");
+            }
+            if status == 422 {
+                assert!(!error.contains("authorization failed"), "{error}");
+            }
+            if status == 403 && operation == Operation::CreateBranch {
+                assert!(error.contains(".github/workflows"), "{error}");
+            }
+            assert_eq!(repo.current_commit_hash().unwrap(), base_sha);
+            server.verify().await;
+        }
+    }
+
     #[tokio::test]
     async fn github_cleans_up_temporary_branch_when_force_push_fails() {
         test_logs::init();
@@ -744,6 +919,7 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert!(matches!(error, GitError::Authorization(_)), "{error:#}");
         let error = format!("{error:#}");
         assert!(error.contains("failed to force push PR branch"), "{error}");
         assert!(
@@ -774,6 +950,7 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert!(matches!(error, GitError::Other(_)), "{error:#}");
         let error = format!("{error:#}");
         assert!(
             error.contains("failed to create commit via graphql"),
@@ -795,7 +972,7 @@ mod tests {
         let opened_pr = opened_pr("main");
         let new_pr = new_pr(&repo);
 
-        let error = update_pr(
+        let error = push_pr_branch(
             &github_client(&server),
             &opened_pr,
             1,
