@@ -23,6 +23,9 @@ checking these paths in order and using the first one that exists:
 2. `.release-plz.toml`
 3. `.config/release-plz.toml`
 
+To create a starter file with the default workspace settings, run
+[`release-plz init --config --no-ci`](usage/init.md#create-a-local-configuration-file).
+
 ## Example
 
 Here's an example configuration file for a cargo workspace.

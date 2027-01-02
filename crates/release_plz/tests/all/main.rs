@@ -1,5 +1,6 @@
 mod changelog;
 mod completion_test;
+mod config_init;
 mod download;
 mod git_only;
 mod helpers;
