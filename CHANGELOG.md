@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/release-plz/release-plz/compare/release-plz-v0.5.1...release-plz-v0.5.2) - 2027-01-02
+
+### Added
+
+- expose the base branch in release PR templates ([#3394](https://github.com/release-plz/release-plz/pull/3394))
+
+### Fixed
+
+- match changelog notes to the version being released ([#3405](https://github.com/release-plz/release-plz/pull/3405))
+
+### Other
+
+- *(deps)* update docker.io/gitea/gitea docker tag to v29 ([#3415](https://github.com/release-plz/release-plz/pull/3415))
+
 ## [0.5.1](https://github.com/release-plz/release-plz/compare/release-plz-v0.5.0...release-plz-v0.5.1) - 2026-12-26
 
 ### Fixed

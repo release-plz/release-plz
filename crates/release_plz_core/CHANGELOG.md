@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0](https://github.com/release-plz/release-plz/compare/release_plz_core-v0.44.1...release_plz_core-v0.45.0) - 2027-01-02
+
+### Added
+
+- expose the base branch in release PR templates ([#3394](https://github.com/release-plz/release-plz/pull/3394))
+
+### Fixed
+
+- match changelog notes to the version being released ([#3405](https://github.com/release-plz/release-plz/pull/3405))
+
 ## [0.44.1](https://github.com/release-plz/release-plz/compare/release_plz_core-v0.44.0...release_plz_core-v0.44.1) - 2026-12-26
 
 ### Fixed
