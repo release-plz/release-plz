@@ -75,22 +75,29 @@ pub fn are_packages_equal(
         registry_package,
         &PackageFiles::default(),
         &PackageFiles::default(),
+        None,
     )
 }
 
 /// Same as [`are_packages_equal`], reusing file lists for the current snapshot
 /// and the released package across the commits of a single history walk.
+/// A manifest with just the expected local requirement updates also counts as equal.
 pub(crate) fn are_packages_equal_cached(
     local_package: &Utf8Path,
     registry_package: &Utf8Path,
     local_package_files: &PackageFiles,
     released_package_files: &PackageFiles,
+    updated_manifest: Option<&str>,
 ) -> anyhow::Result<bool> {
     debug!(
         "compare local package {:?} with registry package {:?}",
         local_package, registry_package
     );
-    if !are_cargo_toml_equal(local_package, registry_package) {
+    if !are_cargo_toml_equal(local_package, registry_package)
+        && !updated_manifest.is_some_and(|expected| {
+            matches_updated_manifest(&local_package.join(CARGO_TOML), expected)
+        })
+    {
         debug!("Cargo.toml is different");
         return Ok(false);
     }
@@ -275,6 +282,13 @@ fn list_packaged_files(package: &Utf8Path) -> anyhow::Result<Vec<Utf8PathBuf>> {
 
     files.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     Ok(files)
+}
+
+/// Git may check out the rewritten manifest with different line endings.
+pub(crate) fn matches_updated_manifest(path: &Utf8Path, expected: &str) -> bool {
+    fs_err::read_to_string(path).is_ok_and(|text| {
+        text == expected || text.replace("\r\n", "\n") == expected.replace("\r\n", "\n")
+    })
 }
 
 fn are_cargo_toml_equal(local_package: &Utf8Path, registry_package: &Utf8Path) -> bool {
@@ -622,8 +636,14 @@ mod tests {
         let local_files = PackageFiles::default();
         let registry_files = PackageFiles::default();
         let equal = || {
-            are_packages_equal_cached(local.path(), registry.path(), &local_files, &registry_files)
-                .unwrap()
+            are_packages_equal_cached(
+                local.path(),
+                registry.path(),
+                &local_files,
+                &registry_files,
+                None,
+            )
+            .unwrap()
         };
         assert!(equal());
 

@@ -31,6 +31,8 @@ pub struct UpdateConfig {
     pub custom_major_increment_regex: Option<String>,
     /// Whether to use git tags instead of registry for determining package versions.
     pub git_only: Option<bool>,
+    /// Include dependency-only and inherited-version updates in the plan.
+    pub dependent_update: bool,
     /// Features passed to `cargo publish`. Unless this is empty, `publish_all_features` is
     /// `true` or `semver_check_features` is set, cargo-semver-checks enables the default
     /// features plus the features of the package (not of its dependencies) that these values
@@ -116,6 +118,7 @@ impl Default for UpdateConfig {
             changelog_path: None,
             custom_minor_increment_regex: None,
             custom_major_increment_regex: None,
+            dependent_update: true,
             publish_features: vec![],
             publish_all_features: false,
             semver_check_features: None,
@@ -216,5 +219,11 @@ mod tests {
         let version = Version::new(1, 2, 3);
         let new_version = updater.increment(&version, commits);
         assert_eq!(new_version, Version::new(2, 0, 0));
+    }
+
+    #[test]
+    fn dependency_updates_are_enabled_by_default() {
+        // Git-only applications may depend on private, path-only libraries.
+        assert!(UpdateConfig::default().dependent_update);
     }
 }

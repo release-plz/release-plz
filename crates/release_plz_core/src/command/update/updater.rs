@@ -145,9 +145,17 @@ impl Updater<'_> {
             &workspace_version_pkgs,
         )?;
         for (p, diff) in packages_diffs {
+            let config = self.req.get_package_config(&p.name);
+            // Inherited versions still propagate to dependents via inheriting_packages.
+            if !config.generic.dependent_update
+                && workspace_version_pkgs.contains(p.name.as_str())
+                && diff.registry_package_exists
+                && !diff.has_commits()
+            {
+                continue;
+            }
             let group_has_release_commit = || {
-                self.req
-                    .get_package_config(&p.name)
+                config
                     .version_group
                     .as_ref()
                     .is_some_and(|group| version_groups_with_release_commit.contains(group))
@@ -159,7 +167,9 @@ impl Updater<'_> {
                 info!("{}: no commit matches the `release_commits` regex", p.name);
                 // We need to update this package only if one of its dependencies has changed.
                 filtered_packages.insert(p.name.as_str());
-                packages_to_check_for_deps.push((p, diff));
+                if config.generic.dependent_update {
+                    packages_to_check_for_deps.push((p, diff));
+                }
                 continue;
             }
             let next_version = self.get_next_version(
@@ -188,7 +198,7 @@ impl Updater<'_> {
                     diff,
                     version: next_version,
                 });
-            } else {
+            } else if config.generic.dependent_update {
                 // We need to update this package only if one of its dependencies or the
                 // workspace version it inherits changes.
                 // This includes already bumped (unpublished) versions without new commits:
@@ -731,7 +741,7 @@ impl Updater<'_> {
         }
         self.get_package_diff(
             package,
-            registry_package,
+            registry_packages,
             repository,
             head,
             tag_commit.as_deref(),
@@ -744,7 +754,7 @@ impl Updater<'_> {
     fn get_package_diff(
         &self,
         package: &Package,
-        registry_package: Option<&RegistryPackage>,
+        registry_packages: &PackagesCollection,
         repository: &Repo,
         head: &str,
         tag_commit: Option<&str>,
@@ -755,7 +765,8 @@ impl Updater<'_> {
         let package_path = package_path.as_path();
         let released_package_files = PackageFiles::default();
         // The released package, paired with the path of its extracted sources.
-        let released = registry_package
+        let released = registry_packages
+            .get_registry_package(&package.name)
             .map(|p| p.package.package_path().map(|path| (p, path)))
             .transpose()?;
         // A workspace-only version bump may have no commits in this package's
@@ -787,6 +798,10 @@ impl Updater<'_> {
         let checked_out_history = !graph.is_empty();
         let mut retained_changes = history::RetainedChanges::new(repository, head, &graph, &paths)?;
         let mut checkout_package_files = history::CheckoutPackageFiles::new(repository, &graph);
+        let config = self.req.get_package_config(&package.name);
+        let updated_manifest = released
+            .filter(|_| checked_out_history && !config.generic.dependent_update)
+            .and_then(|(p, _)| manifest_at_dependency_release(p, registry_packages));
         for (index, commit) in graph.iter().enumerate() {
             let current_commit_hash = commit.id.as_str();
             // Stop lineages that have reached an equal snapshot. Still inspect
@@ -810,6 +825,7 @@ impl Updater<'_> {
                     released_path,
                     local_package_files,
                     &released_package_files,
+                    updated_manifest.as_deref(),
                 )
                 .with_context(|| {
                     format!(
@@ -974,6 +990,84 @@ fn set_registry_version(package: &Package, released_version: &Version, diff: &mu
     }
 }
 
+/// Replay the requirement writer on the dependent's last tagged manifest.
+/// Each path dependency needs its own newer Git release. A version bump in
+/// another dependency's workspace snapshot alone could be a manual edit.
+fn manifest_at_dependency_release(
+    released: &RegistryPackage,
+    registry_packages: &PackagesCollection,
+) -> Option<String> {
+    let previous = released.released_workspace()?;
+    let mut manifest = LocalManifest::try_new(&released.package.manifest_path).ok()?;
+    let mut tagged_manifests = HashSet::new();
+    // Replay only direct path dependencies. Metadata omits unused workspace
+    // templates and reports both missing versions and explicit wildcards as
+    // `*`, so let the writer decide which declarations change.
+    let dependencies = released
+        .package
+        .dependencies
+        .iter()
+        .filter(|dep| dep.path.is_some())
+        .map(|dep| dep.name.as_str())
+        .collect::<HashSet<_>>();
+    for name in dependencies {
+        let (Ok(old), Some(new)) = (
+            cargo_utils::workspace_package(&previous.metadata, name),
+            registry_packages.get_registry_package(name),
+        ) else {
+            continue;
+        };
+        let Some(release) = new.released_workspace() else {
+            continue;
+        };
+        if new.package.version <= old.version {
+            continue;
+        }
+        let changed = super::update_requirements(
+            &mut manifest,
+            &new.package.version,
+            name,
+            &old.canonical_path().ok()?,
+        )
+        .ok()?;
+        if changed.is_empty() {
+            continue;
+        }
+        // Check each rewrite at its dependency's own tag. A later tag
+        // could include a manual edit that reinstated the expected requirement.
+        let dependent =
+            cargo_utils::workspace_package(&release.metadata, &released.package.name).ok()?;
+        let tagged = LocalManifest::try_new(&dependent.manifest_path).ok()?;
+        let package_path = new.package.canonical_path().ok()?;
+        for path in changed {
+            let actual = declaration(&tagged, &path)?;
+            if actual.to_string() != declaration(&manifest, &path)?.to_string()
+                || !crate::is_dependency_referred_to_package(
+                    actual.as_table_like()?,
+                    dependent.package_path().ok()?,
+                    &package_path,
+                )
+            {
+                return None;
+            }
+        }
+        tagged_manifests.insert(&dependent.manifest_path);
+    }
+    // The exact rewrite must already be present at a dependency's release.
+    // Compare contents because a merge tag or later compatible release may
+    // not appear in the Git history limited to the dependent's paths.
+    let expected = manifest.to_string();
+    tagged_manifests
+        .into_iter()
+        .any(|path| crate::package_compare::matches_updated_manifest(path, &expected))
+        .then_some(expected)
+}
+
+fn declaration<'a>(manifest: &'a LocalManifest, path: &[String]) -> Option<&'a toml_edit::Item> {
+    path.iter()
+        .try_fold(manifest.data.as_item(), |item, key| item.get(key.as_str()))
+}
+
 /// Whether the current checkout equals the released package, README included.
 fn check_package_equality(
     package: &Package,
@@ -982,12 +1076,14 @@ fn check_package_equality(
     registry_package_path: &Utf8Path,
     local_package_files: &PackageFiles,
     released_package_files: &PackageFiles,
+    updated_manifest: Option<&str>,
 ) -> anyhow::Result<bool> {
     let packages_equal = crate::package_compare::are_packages_equal_cached(
         package_path,
         registry_package_path,
         local_package_files,
         released_package_files,
+        updated_manifest,
     )
     .context("cannot compare packages");
     // Most historical snapshots already differ in their packaged files.
