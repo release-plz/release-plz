@@ -29,9 +29,10 @@ pub struct Release {
     #[arg(long)]
     registry: Option<String>,
 
-    /// Token used to publish to the cargo registry.
-    /// Override the `CARGO_REGISTRY_TOKEN` environment variable, or the `CARGO_REGISTRIES_<NAME>_TOKEN`
-    /// environment variable, used for registry specified in the `registry` input variable.
+    /// Token used to publish to the Cargo registry.
+    /// With `--registry`, overrides the token configured for that registry.
+    /// When publishing to multiple registries, this token only applies to crates.io.
+    /// Set `CARGO_REGISTRIES_<NAME>_TOKEN` for each other registry.
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     token: Option<String>,
 

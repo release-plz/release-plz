@@ -15,9 +15,10 @@ The GitHub action accepts the following input variables:
 - `config`: Release-plz config file location.
   *(Defaults to the first existing file among `release-plz.toml`, `.release-plz.toml`,
   and `.config/release-plz.toml`, in that order).*
-- `token`: Token used to publish to the cargo registry.
-  Override the `CARGO_REGISTRY_TOKEN` environment variable, or the `CARGO_REGISTRIES_<NAME>_TOKEN`
-  environment variable, used for registry specified in the `registry` input variable.
+- `token`: Token used to publish to the Cargo registry.
+  If you set `registry`, this token overrides the configured token for that registry.
+  When publishing to multiple registries, this token only applies to crates.io.
+  Set `CARGO_REGISTRIES_<NAME>_TOKEN` for each other registry.
 - `forge` (previously `backend`): Git forge.
   Valid values: `github`, `gitea`, `gitlab`. *(Defaults to `github`)*.
 - `verbose`: Print module and source location in logs.
