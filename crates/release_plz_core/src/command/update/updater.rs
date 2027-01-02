@@ -145,9 +145,17 @@ impl Updater<'_> {
             &workspace_version_pkgs,
         )?;
         for (p, diff) in packages_diffs {
+            let config = self.req.get_package_config(&p.name);
+            // Inherited versions still propagate to dependents via inheriting_packages.
+            if !config.generic.dependent_update
+                && workspace_version_pkgs.contains(p.name.as_str())
+                && diff.registry_package_exists
+                && !diff.has_commits()
+            {
+                continue;
+            }
             let group_has_release_commit = || {
-                self.req
-                    .get_package_config(&p.name)
+                config
                     .version_group
                     .as_ref()
                     .is_some_and(|group| version_groups_with_release_commit.contains(group))
@@ -159,7 +167,9 @@ impl Updater<'_> {
                 info!("{}: no commit matches the `release_commits` regex", p.name);
                 // We need to update this package only if one of its dependencies has changed.
                 filtered_packages.insert(p.name.as_str());
-                packages_to_check_for_deps.push((p, diff));
+                if config.generic.dependent_update {
+                    packages_to_check_for_deps.push((p, diff));
+                }
                 continue;
             }
             let next_version = self.get_next_version(
@@ -188,7 +198,7 @@ impl Updater<'_> {
                     diff,
                     version: next_version,
                 });
-            } else {
+            } else if config.generic.dependent_update {
                 // We need to update this package only if one of its dependencies or the
                 // workspace version it inherits changes.
                 // This includes already bumped (unpublished) versions without new commits:

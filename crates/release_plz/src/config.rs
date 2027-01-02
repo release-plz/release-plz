@@ -490,6 +490,10 @@ pub struct PackageConfig {
     /// Custom regex to match commit types that should trigger a major version increment.
     /// Useful when using non-conventional commit prefixes.
     pub custom_major_increment_regex: Option<String>,
+    /// # Dependent Update
+    /// Include this package in the update plan for dependency or inherited
+    /// version changes alone. Defaults to true, including in git-only mode.
+    pub dependent_update: Option<bool>,
 }
 
 impl From<PackageConfig> for release_plz_core::UpdateConfig {
@@ -505,6 +509,7 @@ impl From<PackageConfig> for release_plz_core::UpdateConfig {
             custom_minor_increment_regex: config.custom_minor_increment_regex,
             custom_major_increment_regex: config.custom_major_increment_regex,
             git_only: config.git_only,
+            dependent_update: config.dependent_update.unwrap_or(true),
             publish_features: config.publish_features.unwrap_or_default(),
             publish_all_features: config.publish_all_features == Some(true),
             semver_check_features: config.semver_check_features,
@@ -573,6 +578,7 @@ impl PackageConfig {
                 .custom_major_increment_regex
                 .or(default.custom_major_increment_regex),
             git_only: self.git_only.or(default.git_only),
+            dependent_update: self.dependent_update.or(default.dependent_update),
         }
     }
 }
