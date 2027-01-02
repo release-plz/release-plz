@@ -27,6 +27,7 @@ impl From<FakeDependency> for Dependency {
     fn from(dep: FakeDependency) -> Self {
         serde_json::from_value(serde_json::json!({
             "name": dep.name,
+            "path": dep.name,
             "req": "0.1.0",
             "kind": dep.kind,
             "optional": false,
