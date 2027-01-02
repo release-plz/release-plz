@@ -85,17 +85,20 @@ impl TestContext {
         self.repo.git(&["checkout", "-b", branch]).unwrap();
         self.repo.add_all_and_commit(commit_message).unwrap();
         self.repo.git(&["push", "origin", branch]).unwrap();
+        self.open_pr(commit_message, branch, "main").await;
+        self.repo.git(&["checkout", "-"]).unwrap();
+    }
+
+    pub async fn open_pr(&self, title: &str, branch: &str, base: &str) {
         let pr = Pr {
-            base_branch: "main".to_string(),
+            base_branch: base.to_string(),
             branch: branch.to_string(),
-            title: commit_message.to_string(),
+            title: title.to_string(),
             body: "This is my pull request".to_string(),
             draft: false,
             labels: vec![],
         };
         self.git_client.open_pr(&pr).await.unwrap();
-        // go back to main
-        self.repo.git(&["checkout", "-"]).unwrap();
     }
 
     pub async fn new() -> Self {

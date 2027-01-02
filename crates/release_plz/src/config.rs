@@ -195,7 +195,8 @@ pub struct Workspace {
     #[serde(default)]
     pub pr_labels: Vec<String>,
     /// # PR Branch Prefix
-    /// Prefix for the PR Branch
+    /// Prefix before the timestamp in release PR branch names. Defaults to `release-plz-`.
+    /// Override with `RELEASE_PLZ_PR_BRANCH_PREFIX` for both `release-pr` and `release`.
     pub pr_branch_prefix: Option<String>,
     /// # Publish Timeout
     /// Timeout for the publishing process
@@ -214,9 +215,8 @@ pub struct Workspace {
     /// - If false, `release-plz release` will try release your packages only when you merge the
     ///   release pr.
     ///   Use this if you want to commit your packages and publish them later.
-    ///   To determine if a pr is a release-pr, release-plz will check if the branch of the PR starts with
-    ///   `release-plz-`. So if you want to create a PR that should trigger a release
-    ///   (e.g. when you fix the CI), use this branch name format (e.g. `release-plz-fix-ci`).
+    ///   Generated PRs must match `pr_branch_prefix` exactly. Manually named branches starting
+    ///   with that prefix (e.g. `release-plz-fix-ci`) can also trigger a release.
     pub release_always: Option<bool>,
     /// Maximum number of commits to analyze when the package hasn't been published yet.
     /// Default: 1000.
@@ -247,6 +247,17 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    /// Only release-pr and release use this override.
+    pub fn pr_branch_prefix(&self) -> anyhow::Result<Option<String>> {
+        match std::env::var("RELEASE_PLZ_PR_BRANCH_PREFIX") {
+            Ok(prefix) => Ok(Some(prefix)),
+            Err(std::env::VarError::NotPresent) => Ok(self.pr_branch_prefix.clone()),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                anyhow::bail!("RELEASE_PLZ_PR_BRANCH_PREFIX must be valid UTF-8")
+            }
+        }
+    }
+
     /// Get the publish timeout. Defaults to 30 minutes.
     pub fn publish_timeout(&self) -> anyhow::Result<Duration> {
         let publish_timeout = self.publish_timeout.as_deref().unwrap_or("30m");

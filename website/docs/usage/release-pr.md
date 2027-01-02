@@ -130,8 +130,7 @@ Example:
 - `prs`: An array of objects representing the opened PRs.
   If release-plz didn't open or update a release PR, the `prs` array will be empty.
 - `head_branch`: The name of the branch where the changes are implemented.
-- `base_branch`: name of the branch the changes are pulled into.
-  It is the default branch of the repository. E.g. `main`.
+- `base_branch`: The target branch of the release PR, for example `main` or `v0.4.x`.
 
 :::info
 At the moment, the `release-plz release-pr` command doesn't support opening multiple PRs, but we

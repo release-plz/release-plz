@@ -96,16 +96,32 @@ async fn release_plz_does_not_release_a_new_project_if_release_always_is_false()
     let dest_dir = Utf8TempDir::new().unwrap();
     let packages = context.download_package(dest_dir.path()).await;
     assert_eq!(packages, []);
+}
 
-    // TODO: Gitea doesn't detect associated PRs. I don't know why.
-    // context.run_release_pr().success();
-    // context.merge_release_pr().unwrap();
+#[tokio::test]
+#[cfg_attr(not(feature = "docker-tests"), ignore = "requires Docker")]
+async fn release_recognizes_the_overridden_pr_branch_prefix() {
+    let context = TestContext::new().await;
+    context.write_release_plz_toml(
+        "[workspace]\npr_branch_prefix = 'ci-'\nrelease_always = false\npublish = false\n",
+    );
+    context
+        .release_pr_command(&context.gitea.token)
+        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-main-")
+        .assert()
+        .success();
+    context.merge_all_prs().await;
 
-    // // Running `release` releases the project
-    // // because the last commit belongs to a release PR.
-    // let outcome = context.run_release().success();
-    // outcome.success();
-    // assert_eq!(packages().len(), 1);
+    context
+        .run_release()
+        .success()
+        .stdout("{\"releases\":[]}\n");
+    context
+        .release_command()
+        .env("RELEASE_PLZ_PR_BRANCH_PREFIX", "ci-main-")
+        .assert()
+        .success()
+        .stdout(release_stdout(&context.gitea.repo, "v0.1.0", "0.1.0"));
 }
 
 #[tokio::test]

@@ -20,7 +20,7 @@ impl ReleasePr {
         config: &Config,
         cargo_metadata: cargo_metadata::Metadata,
     ) -> anyhow::Result<ReleasePrRequest> {
-        let pr_branch_prefix = config.workspace.pr_branch_prefix.clone();
+        let pr_branch_prefix = config.workspace.pr_branch_prefix()?;
         let pr_name = config.workspace.pr_name.clone();
         let pr_body = config.workspace.pr_body.clone();
         let pr_labels = config.workspace.pr_labels.clone();

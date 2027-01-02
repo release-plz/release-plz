@@ -6,6 +6,7 @@ pub fn release_plz_cmd(target_dir: &Utf8Path) -> Command {
     // Run tests in isolation to avoid flakiness
     cmd.env("CARGO_TARGET_DIR", target_dir.as_str());
     cmd.env("RELEASE_PLZ_NO_ANSI", "1");
+    cmd.env_remove("RELEASE_PLZ_PR_BRANCH_PREFIX");
     // release-plz runs cargo on the fixture packages, e.g. `cargo publish`.
     allow_cargo_warnings(&mut cmd);
     cmd
