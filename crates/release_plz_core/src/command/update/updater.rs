@@ -606,7 +606,7 @@ impl Updater<'_> {
         );
         let changelog_path = self.req.changelog_path(p);
         let old_changelog = old_changelogs.get_or_read(&changelog_path);
-        let update_result = self.update_result(
+        let mut update_result = self.update_result(
             diff.all_commits().cloned().collect(),
             version,
             p,
@@ -615,6 +615,19 @@ impl Updater<'_> {
             old_changelog,
         )?;
         if let Some(changelog) = &update_result.changelog {
+            if self.req.workspace_changelog_path().is_some() {
+                if old_changelog.current() == Some(changelog.as_str()) {
+                    // Prepending can be a no-op even when the template rendered an entry.
+                    update_result.new_changelog_entry = None;
+                } else if self.req.changelog_req().changelog_config.is_none() {
+                    // The built-in template has no separately rendered entry. Take the
+                    // first match since a shared changelog can repeat the same version.
+                    let version = update_result.version.to_string();
+                    update_result.new_changelog_entry = parse_changelog::parse_iter(changelog)
+                        .find(|release| release.version == version)
+                        .map(|release| release.notes.to_owned());
+                }
+            }
             old_changelog.update(changelog.clone());
         }
         Ok((p.clone(), update_result))
